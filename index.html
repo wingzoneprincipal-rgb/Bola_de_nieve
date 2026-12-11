@@ -167,9 +167,94 @@ const ahorroActivo = a => !(+a.meta>0 && (+a.acumulado||0) >= +a.meta);
 const fechaLarga = (y,m) => `${MES[m]} ${y}`;
 const toast = msg => { const t=document.getElementById("toast"); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true,2400); };
 
+// <tarjetas-motor> Spec 002: cálculo de tarjetas y pagos próximos. Funciones puras (pruebas/tarjetas.test.js).
+const TC = (() => {
+  const DIA = 86400000;
+  const inicioDia = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const fechaDia = (y,m,d) => new Date(y, m, Math.min(d, new Date(y, m+1, 0).getDate())); // 31 en febrero → último día
+  const proxima = (desde, dia) => { const h=inicioDia(desde); let f=fechaDia(h.getFullYear(), h.getMonth(), dia); if(f<h) f=fechaDia(h.getFullYear(), h.getMonth()+1, dia); return f; };
+  const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const deISO = s => { const [y,m,d]=String(s).split("-").map(Number); return new Date(y, m-1, d); };
+  // Tasa: E.A. → mensual (1+EA)^(1/12)−1; M.V. tal cual. Entra y sale como fracción de % (28.32 → 0.0210…)
+  const tasaMensual = (tasa, tipo) => { const t=(+tasa||0)/100; if(t<=0) return 0; return tipo==="mv" ? t : Math.pow(1+t, 1/12) - 1; };
+  const sinInteres = c => (+c.cuotas||1) <= 1 || !!c.sinInteres;
+  const capitalCuota = c => (+c.valor||0) / Math.max(1, +c.cuotas||1);
+  const saldoCompra = c => Math.max(0, (+c.valor||0) - capitalCuota(c)*(+c.cuotasPagadas||0) - (+c.abonoCapital||0));
+  const vigente = c => saldoCompra(c) > 0.5 && (+c.cuotasPagadas||0) < (+c.cuotas||1);
+  const tasaCompra = (c,t) => sinInteres(c) ? 0 : tasaMensual(t.tasa, t.tipoTasa);
+  function cuotaCompra(c, t){
+    if(!vigente(c)) return {capital:0, interes:0, comision:0, total:0, saldo:0};
+    const s = saldoCompra(c), capital = Math.min(s, capitalCuota(c)), interes = s*tasaCompra(c,t);
+    const cobra = !sinInteres(c) && +t.comision>0 && (t.comisionModo==="cuota" || (+c.cuotasPagadas||0)===0);
+    const comision = cobra ? +t.comision : 0;
+    return {capital, interes, comision, total:capital+interes+comision, saldo:s};
+  }
+  // Compra hasta el día de corte → su primera cuota va en el pago de ese corte; después → en el siguiente.
+  function primerPago(fecha, diaCorte, diaPago){
+    const corte = proxima(deISO(fecha), +diaCorte);
+    return proxima(new Date(corte.getTime()+DIA), +diaPago);
+  }
+  const entraEnPago = (c,t,pago) => !c.fecha || !(+t.diaCorte) || !pago || primerPago(c.fecha, t.diaCorte, t.diaPago) <= pago;
+  function resumen(t, hoy=new Date()){
+    const pago = +t.diaPago ? proxima(hoy, +t.diaPago) : null, corte = +t.diaCorte ? proxima(hoy, +t.diaCorte) : null;
+    const vig = (t.compras||[]).filter(vigente);
+    const detalle = vig.filter(c=>entraEnPago(c,t,pago)).map(c=>({c, ...cuotaCompra(c,t)}));
+    const sum = k => detalle.reduce((s,x)=>s+x[k],0);
+    const saldo = vig.reduce((s,c)=>s+saldoCompra(c),0);
+    const cuotaMes = vig.reduce((s,c)=>s+cuotaCompra(c,t).total,0);
+    const tasaMes = saldo>0 ? vig.reduce((s,c)=>s+saldoCompra(c)*tasaCompra(c,t),0)/saldo : 0;
+    return {pago, corte, saldo, cuotaMes, tasaMes, detalle, aPagar:sum("total"), capital:sum("capital"), interes:sum("interes"), comision:sum("comision"),
+      vigentes:vig.length, disponible: +t.cupo>0 ? Math.max(0, +t.cupo - saldo) : null};
+  }
+  // La tarjeta como una deuda más para la bola de nieve
+  function comoDeuda(t, hoy){
+    const r = resumen(t, hoy);
+    return {id:"tc:"+t.id, tarjetaId:t.id, esTarjeta:true, nombre:t.nombre||"Tarjeta", saldo:r.saldo,
+      saldoInicial:(t.compras||[]).filter(vigente).reduce((s,c)=>s+(+c.valor||0),0),
+      cuota:r.cuotaMes, frecuencia:"mensual", dias:+t.diaPago?[+t.diaPago]:[], interes:r.tasaMes*100};
+  }
+  // Reparte un pago: primero las cuotas del mes (las que cobran interés primero); lo que sobra, abono a capital.
+  function repartirPago(t, monto, hoy){
+    const r = resumen(t, hoy); let m = +monto||0; const det = {};
+    const add = (id,n,k) => { const d = det[id] || (det[id] = {c:id, n:0, k:0}); d.n+=n; d.k+=k; };
+    const prio = (a,b) => (tasaCompra(b,t)-tasaCompra(a,t)) || (saldoCompra(a)-saldoCompra(b));
+    for(const x of r.detalle.slice().sort((a,b)=>prio(a.c,b.c))){
+      if(m<=0) break;
+      if(m >= x.total - 0.5){ add(x.c.id,1,0); m -= x.total; }
+      else { add(x.c.id,0,Math.min(m, x.saldo)); m = 0; }
+    }
+    for(const c of (t.compras||[]).filter(vigente).sort(prio)){
+      if(m<=0.5) break;
+      const d = det[c.id]||{n:0,k:0};
+      const resta = saldoCompra({...c, cuotasPagadas:(+c.cuotasPagadas||0)+d.n, abonoCapital:(+c.abonoCapital||0)+d.k});
+      const x = Math.min(m, resta); if(x>0){ add(c.id,0,x); m -= x; }
+    }
+    return {detalle:Object.values(det), sobrante:Math.max(0,m)};
+  }
+  function aplicarDetalle(t, detalle, signo=1){
+    const compras = (t.compras||[]).map(c=>{ const d=(detalle||[]).find(x=>x.c===c.id); if(!d) return c;
+      return {...c, cuotasPagadas:Math.max(0,(+c.cuotasPagadas||0)+signo*d.n), abonoCapital:Math.max(0,(+c.abonoCapital||0)+signo*d.k)}; });
+    return {...t, compras};
+  }
+  // Pagos de los próximos días. items: [{ref, nombre, monto, dias:[..], ventanaPago}]; pagado(item, fecha) → bool
+  function pagosProximos(items, pagado, hoy=new Date(), dias=7){
+    const h = inicioDia(hoy), out = [];
+    items.forEach(it=>[...new Set(it.dias||[])].forEach(dia=>{
+      if(!(+dia>=1 && +dia<=31)) return;
+      const f = proxima(h, +dia), n = Math.round((f-h)/DIA);
+      if(n<=dias && !pagado(it, f)) out.push({...it, fecha:f, enDias:n});
+    }));
+    return out.sort((a,b)=>a.fecha-b.fecha || b.monto-a.monto);
+  }
+  return {tasaMensual, sinInteres, saldoCompra, vigente, cuotaCompra, primerPago, proxima, resumen, comoDeuda, repartirPago, aplicarDetalle, pagosProximos, iso, deISO, inicioDia};
+})();
+// </tarjetas-motor>
+
 // ---------- estado ----------
 const DEFAULT_PERFIL = { ingresos:[], gastosVida:[], fondo:{mini:1000000, objetivo:0, meses:3, saldo:0}, inversion:{saldo:0}, estrategia:"bola" };
-const S = { perfil:null, deudas:[], ahorros:[], movs:[], tab:"inicio", modo:"cargando", regTipo:"gasto", loaded:{perfil:false,deudas:false,ahorros:false,movs:false} };
+const S = { perfil:null, deudas:[], ahorros:[], tarjetas:[], movs:[], tab:"inicio", modo:"cargando", regTipo:"gasto", tcForm:null, loaded:{perfil:false,deudas:false,ahorros:false,tarjetas:false,movs:false} };
+// Deudas del plan: las normales más cada tarjeta con saldo (spec 002, REQ-H6)
+const deudasPlan = () => S.deudas.concat(S.tarjetas.map(t=>TC.comoDeuda(t)).filter(d=>d.saldo>0.5));
 
 // ---------- almacenamiento (db privado, o este dispositivo como respaldo) ----------
 const LS_KEY = "bola-de-nieve-v1";
@@ -194,7 +279,7 @@ const Store = {
   }
 };
 function localLoad(){ try{ return JSON.parse(localStorage.getItem(LS_KEY)||"null"); }catch{ return null; } }
-function localSave(){ try{ localStorage.setItem(LS_KEY, JSON.stringify({perfil:S.perfil,deudas:S.deudas,ahorros:S.ahorros,movs:S.movs})); }catch{} }
+function localSave(){ try{ localStorage.setItem(LS_KEY, JSON.stringify({perfil:S.perfil,deudas:S.deudas,ahorros:S.ahorros,tarjetas:S.tarjetas,movs:S.movs})); }catch{} }
 function aplicarDoc(col,id,data){
   if(col==="ajustes"){ if(id==="perfil") S.perfil = data ? {...DEFAULT_PERFIL, ...data} : null; return; }
   const key = col==="movimientos"?"movs":col; if(!S[key]) return;
@@ -252,7 +337,7 @@ function startNube(primera){
   try{ localStorage.setItem(LS_KEY+"-nube","1"); }catch{}
   S.modo = "cf"; Store.cf = true; Nube.cargar();
   // Lo del servidor manda; encima, lo que este dispositivo no ha podido subir.
-  S.perfil=null; S.deudas=[]; S.ahorros=[]; S.movs=[];
+  S.perfil=null; S.deudas=[]; S.ahorros=[]; S.tarjetas=[]; S.movs=[];
   (primera.docs||[]).forEach(d=>aplicarDoc(d.col,d.id,d.data));
   Nube.pend.forEach(p=>aplicarDoc(p.col,p.id,p.data));
   Nube.desde = primera.ahora||0;
@@ -266,7 +351,7 @@ function startNube(primera){
 }
 function startSinRed(){ // es la página de la nube pero no hay conexión: trabajar con la copia local
   S.modo = "cf"; Store.cf = true; Nube.cargar();
-  const d = localLoad(); if(d){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.movs=d.movs||[]; }
+  const d = localLoad(); if(d){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.tarjetas=d.tarjetas||[]; S.movs=d.movs||[]; }
   Object.keys(S.loaded).forEach(k=>S.loaded[k]=true);
   setSync("Sin conexión · se sube al volver","warn"); render();
   const reintentar = async () => { const p = await probarNube(); if(p){ window.removeEventListener("online", reintentar); location.reload(); } };
@@ -289,6 +374,7 @@ async function boot(){
   db.doc("ajustes/perfil").onSnapshot(s=>{ S.perfil = s.exists ? {...DEFAULT_PERFIL, ...s.data()} : null; S.loaded.perfil=true; done(s.metadata); }, onErr);
   db.collection("deudas").onSnapshot(q=>{ S.deudas = q.docs.map(d=>({...d.data(), id:d.id})); S.loaded.deudas=true; done(q.metadata); }, onErr);
   db.collection("ahorros").onSnapshot(q=>{ S.ahorros = q.docs.map(d=>({...d.data(), id:d.id})); S.loaded.ahorros=true; done(q.metadata); }, onErr);
+  db.collection("tarjetas").onSnapshot(q=>{ S.tarjetas = q.docs.map(d=>({...d.data(), id:d.id})); S.loaded.tarjetas=true; done(q.metadata); }, onErr);
   db.collection("movimientos").orderBy("fecha","desc").limit(600).onSnapshot(q=>{ S.movs = q.docs.map(d=>({...d.data(), id:d.id})); S.loaded.movs=true; done(q.metadata); }, onErr);
   function done(meta){ if(allLoaded() && meta && !meta.fromCache){ clearTimeout(timer); setSync("Guardado en tu cuenta","good"); } render(); }
 }
@@ -297,7 +383,7 @@ const allLoaded = () => Object.values(S.loaded).every(Boolean);
 function startLocal(){
   S.modo = "local";
   const d = localLoad();
-  if(d){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.movs=d.movs||[]; }
+  if(d){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.tarjetas=d.tarjetas||[]; S.movs=d.movs||[]; }
   Object.keys(S.loaded).forEach(k=>S.loaded[k]=true);
   setSync("Solo en este dispositivo","warn");
   render();
@@ -355,10 +441,10 @@ function libreIdx(meses,l){ return meses.findIndex(x=>x.y===l.y&&x.m===l.m); }
 
 function fase(p){
   const f = +(p.fondo?.saldo)||0, mini = +(p.fondo?.mini)||0;
-  const deudaTotal = S.deudas.reduce((s,d)=>s+(+d.saldo||0),0);
+  const deudaTotal = deudasPlan().reduce((s,d)=>s+(+d.saldo||0),0);
   const obj = fondoObjetivo(p);
   if(f < mini) return {n:0, nombre:"Mini fondo de emergencia", meta:mini, actual:f, texto:"Primero un colchón pequeño para que un imprevisto no te obligue a endeudarte otra vez."};
-  if(deudaTotal > 0){ const t = ordenar(S.deudas, p.estrategia)[0]; return {n:1, nombre:"Bola de nieve", objetivo:t, texto:`Todo el dinero extra va a «${t.nombre}». Cuando la termines, su cuota se suma a la siguiente.`}; }
+  if(deudaTotal > 0){ const t = ordenar(deudasPlan(), p.estrategia)[0]; return {n:1, nombre:"Bola de nieve", objetivo:t, texto:`Todo el dinero extra va a «${t.nombre}». Cuando la termines, su cuota se suma a la siguiente.`}; }
   if(obj===0 || f < obj) return {n:2, nombre:"Fondo de emergencia completo", meta:obj, actual:f, texto:"Sin deudas. Ahora completa entre 3 y 6 meses de gastos de vida."};
   return {n:3, nombre:"Invertir", texto:"Deudas pagadas y fondo completo: el sobrante se va a inversión."};
 }
@@ -375,7 +461,7 @@ function proximoIngreso(p){
   const e = eventos[idx]; const sig = eventos[(idx+1)%eventos.length];
   const enVentana = dia => sig.dia > e.dia ? (dia>=e.dia && dia<sig.dia) : (dia>=e.dia || dia<sig.dia);
   const obligaciones = [];
-  S.deudas.forEach(d=>{ if((+d.saldo||0)>0 && +d.cuota>0 && d.frecuencia!=="ninguna") (d.dias||[]).forEach(di=>{ if(enVentana(+di)) obligaciones.push({nombre:d.nombre, monto:Math.min(+d.cuota,+d.saldo), tipo:"Cuota deuda"}); }); });
+  deudasPlan().forEach(d=>{ if((+d.saldo||0)>0 && +d.cuota>0 && d.frecuencia!=="ninguna") (d.dias||[]).forEach(di=>{ if(enVentana(+di)) obligaciones.push({nombre:d.nombre, monto:Math.min(+d.cuota,+d.saldo), tipo:d.esTarjeta?"Pago tarjeta":"Cuota deuda"}); }); });
   S.ahorros.forEach(a=>{ if(ahorroActivo(a) && +a.cuota>0) (a.dias||[]).forEach(di=>{ if(enVentana(+di)) obligaciones.push({nombre:a.nombre, monto:+a.cuota, tipo:"Ahorro"}); }); });
   const ingMes = ingresoMensual(p) || 1;
   const vida = Math.round(gastosVidaMes(p) * e.monto / ingMes);
@@ -393,7 +479,7 @@ function render(){
   const fn = {inicio:vistaInicio, deudas:vistaDeudas, registrar:vistaRegistrar, plan:vistaPlan, ajustes:vistaAjustes}[S.tab];
   // Conserva lo que se está escribiendo en Registrar/Ajustes cuando llegan datos nuevos
   const focused = document.activeElement && v.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
-  if(focused && (S.tab==="registrar"||S.tab==="ajustes")) return;
+  if(focused && (S.tab==="registrar"||S.tab==="ajustes"||(S.tab==="deudas"&&S.tcForm))) return;
   v.innerHTML = fn();
   ({registrar:bindRegistrar, ajustes:bindAjustes, inicio:bindInicio, deudas:bindDeudas})[S.tab]?.();
 }
@@ -412,8 +498,8 @@ function bindBienvenida(){
     try{
       const d = JSON.parse(await file.files[0].text());
       if(d.app!=="bola-de-nieve" || !d.perfil) throw 0;
-      if(S.modo==="local"){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.movs=d.movs||[]; localSave(); }
-      else { await Store.set("ajustes","perfil",d.perfil); for(const c of [["deudas",d.deudas],["ahorros",d.ahorros],["movimientos",d.movs]]) for(const x of (c[1]||[])) await Store.set(c[0], x.id, sinId(x)); }
+      if(S.modo==="local"){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.tarjetas=d.tarjetas||[]; S.movs=d.movs||[]; localSave(); }
+      else { await Store.set("ajustes","perfil",d.perfil); for(const c of [["deudas",d.deudas],["ahorros",d.ahorros],["tarjetas",d.tarjetas],["movimientos",d.movs]]) for(const x of (c[1]||[])) await Store.set(c[0], x.id, sinId(x)); }
       toast("Copia cargada"); render();
     }catch{ const m=document.getElementById("bienMsg"); m.textContent="Ese archivo no es una copia de Mi Bola de Nieve."; m.hidden=false; file.value=""; }
   };
@@ -422,18 +508,18 @@ function bindBienvenida(){
 function avisos(p){
   const out = [];
   if(!(p.gastosVida||[]).length) out.push(`<div class="notice"><b>Faltan tus gastos de vida.</b> Mientras no los agregues, el plan supone que todo lo que sobra de las cuotas va a deudas, y las fechas salen demasiado optimistas. <button class="ghost" data-go="ajustes">Agregarlos</button></div>`);
-  const sim = simular(p, S.deudas, S.ahorros);
+  const sim = simular(p, deudasPlan(), S.ahorros);
   if(sim.deficit) out.push(`<div class="notice"><b>Tus gastos superan tus ingresos.</b> Con las cuotas y gastos actuales te falta dinero algún mes. Revisa gastos de vida o cuotas en Ajustes.</div>`);
   return out.join("");
 }
 
 function vistaInicio(){
-  const p = S.perfil; const f = fase(p); const sim = simular(p, S.deudas, S.ahorros);
+  const p = S.perfil; const f = fase(p); const sim = simular(p, deudasPlan(), S.ahorros);
   const ing = ingresoMensual(p), vida = gastosVidaMes(p);
-  const cuotas = S.deudas.filter(d=>+d.saldo>0).reduce((s,d)=>s+mensual(d),0);
+  const cuotas = deudasPlan().filter(d=>+d.saldo>0).reduce((s,d)=>s+mensual(d),0);
   const ahorros = S.ahorros.filter(ahorroActivo).reduce((s,a)=>s+mensual(a),0);
   const libreMes = ing - vida - cuotas - ahorros;
-  const deudaTotal = S.deudas.reduce((s,d)=>s+(+d.saldo||0),0);
+  const deudaTotal = deudasPlan().reduce((s,d)=>s+(+d.saldo||0),0);
   const steps = [0,1,2,3].map(i=>`<div class="step ${i<f.n?"done":i===f.n?"now":""}"></div>`).join("");
   let faseDetalle = "";
   if(f.n===1){ const t=f.objetivo; const ini=+t.saldoInicial||+t.saldo; const pct=Math.max(0,Math.min(100,100*(1-(+t.saldo)/ini)));
@@ -445,10 +531,10 @@ function vistaInicio(){
   const h = new Date(); const pref = `${h.getFullYear()}-${pad(h.getMonth()+1)}`;
   const delMes = S.movs.filter(x=>(x.fecha||"").startsWith(pref));
   const sum = t => delMes.filter(x=>x.tipo===t).reduce((s,x)=>s+(+x.monto||0),0);
-  const gastado = sum("gasto"), ingresado = sum("ingreso"), abonado = sum("abono"), ahorrado = sum("ahorro")+sum("fondo")+sum("inversion");
+  const gastado = sum("gasto"), ingresado = sum("ingreso"), abonado = sum("abono")+sum("tarjeta"), ahorrado = sum("ahorro")+sum("fondo")+sum("inversion");
   const pi = proximoIngreso(p);
 
-  return `${avisos(p)}
+  return `${avisos(p)}${vistaPagosProximos()}
   <section class="phase">
     <div class="row"><p class="label">Paso ${f.n+1} de 4 · ${p.estrategia==="avalancha"?"Avalancha":"Bola de nieve"}</p></div>
     <div class="steps">${steps}</div>
@@ -480,7 +566,7 @@ function vistaInicio(){
   </section>
 
   <section class="grid2">
-    <div class="card"><p class="label">Debes hoy</p><p class="big" style="font-size:1.4rem">${$(deudaTotal)}</p><p class="small muted">${S.deudas.filter(d=>+d.saldo>0).length} deudas activas</p></div>
+    <div class="card"><p class="label">Debes hoy</p><p class="big" style="font-size:1.4rem">${$(deudaTotal)}</p><p class="small muted">${deudasPlan().filter(d=>+d.saldo>0).length} deudas activas</p></div>
     <div class="card"><p class="label">Libre de deudas</p><p class="big" style="font-size:1.4rem">${sim.libre?`${MESC[sim.libre.m]} ${sim.libre.y}`:"Más de 10 años"}</p><p class="small muted">${sim.libre?`en ${libreIdx(sim.meses,sim.libre)+1} meses`:"Revisa tu plan"}</p></div>
   </section>
 
@@ -496,14 +582,18 @@ function vistaInicio(){
     ${listaMovs(delMes.slice(0,6))}
   </section>`;
 }
-function bindInicio(){ bindGo(); bindMovs(); }
+function bindInicio(){ bindGo(); bindMovs(); bindAvisosPago(); }
+function bindAvisosPago(){
+  document.querySelectorAll("[data-pagarprox]").forEach(b=>b.onclick=()=>{ const [tipo,id]=b.dataset.pagarprox.split(":"); irAPagar(tipo,id); });
+  document.querySelectorAll("[data-tcir]").forEach(b=>b.onclick=()=>{ S.tab="deudas"; S.tcForm={modo:"tarjeta", tid:b.dataset.tcir}; markTab(); render(); document.getElementById("tc-"+b.dataset.tcir)?.scrollIntoView({block:"start"}); });
+}
 function bindGo(){ document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{ S.tab=b.dataset.go; markTab(); render(); scrollTo(0,0); }); }
 
-const TIPO_LBL = {gasto:"Gasto", ingreso:"Ingreso", abono:"Abono a deuda", ahorro:"Ahorro fijo", fondo:"Fondo de emergencia", inversion:"Inversión"};
+const TIPO_LBL = {gasto:"Gasto", ingreso:"Ingreso", abono:"Abono a deuda", tarjeta:"Pago de tarjeta", ahorro:"Ahorro fijo", fondo:"Fondo de emergencia", inversion:"Inversión"};
 function listaMovs(arr){
   if(!arr.length) return `<div class="empty small">Aún no registras movimientos este mes. Toca «Registrar» para anotar un gasto o un pago.</div>`;
   return `<div class="list">${arr.map(x=>{
-    const ref = x.tipo==="abono" ? S.deudas.find(d=>d.id===x.refId)?.nombre : x.tipo==="ahorro" ? S.ahorros.find(a=>a.id===x.refId)?.nombre : null;
+    const ref = x.tipo==="abono" ? S.deudas.find(d=>d.id===x.refId)?.nombre : x.tipo==="ahorro" ? S.ahorros.find(a=>a.id===x.refId)?.nombre : x.tipo==="tarjeta" ? S.tarjetas.find(t=>t.id===x.refId)?.nombre : null;
     const [yy,mm,dd] = (x.fecha||"").split("-");
     return `<div class="item"><div class="grow"><p class="name">${esc(x.categoria||ref||TIPO_LBL[x.tipo])}</p><p class="small muted">${+dd} ${MESC[+mm-1]||""} · ${TIPO_LBL[x.tipo]||""}${x.nota?" · "+esc(x.nota):""}</p></div><span class="amt ${x.tipo==="ingreso"?"in":""}">${x.tipo==="ingreso"?"+":"−"}${$(x.monto)}</span><button class="ghost danger small" data-delmov="${x.id}" aria-label="Borrar movimiento">Borrar</button></div>`;}).join("")}</div>`;
 }
@@ -517,6 +607,7 @@ function bindMovs(){
 async function aplicar(x, signo=1){
   const m = (+x.monto||0)*signo;
   if(x.tipo==="abono"){ const d=S.deudas.find(d=>d.id===x.refId); if(d){ const {id,...rest}=d; await Store.set("deudas", id, {...rest, saldo:Math.max(0,(+d.saldo||0)-m)}); } }
+  if(x.tipo==="tarjeta"){ const t=S.tarjetas.find(t=>t.id===x.refId); if(t){ await Store.set("tarjetas", t.id, sinId(TC.aplicarDetalle(t, x.detalle, signo))); } }
   if(x.tipo==="ahorro"){ const a=S.ahorros.find(a=>a.id===x.refId); if(a){ const {id,...rest}=a; await Store.set("ahorros", id, {...rest, acumulado:Math.max(0,(+a.acumulado||0)+m)}); } }
   if(x.tipo==="fondo" || x.tipo==="inversion"){
     const p = {...S.perfil}; const k = x.tipo==="fondo"?"fondo":"inversion";
@@ -526,9 +617,9 @@ async function aplicar(x, signo=1){
 const revertir = x => aplicar(x,-1);
 
 function vistaDeudas(){
-  const p = S.perfil; const orden = ordenar(S.deudas, p.estrategia); const sim = simular(p,S.deudas,S.ahorros);
+  const p = S.perfil; const orden = ordenar(deudasPlan(), p.estrategia); const sim = simular(p,deudasPlan(),S.ahorros);
   const pagadas = S.deudas.filter(d=>!(+d.saldo>0));
-  const total = S.deudas.reduce((s,d)=>s+(+d.saldo||0),0), ini = S.deudas.reduce((s,d)=>s+(+d.saldoInicial||+d.saldo||0),0);
+  const total = deudasPlan().reduce((s,d)=>s+(+d.saldo||0),0), ini = deudasPlan().reduce((s,d)=>s+(+d.saldoInicial||+d.saldo||0),0);
   const pct = ini? 100*(1-total/ini):0;
   return `${avisos(p)}<section class="card">
     <div class="row"><h2>${p.estrategia==="avalancha"?"Avalancha":"Bola de nieve"}</h2><span class="pill">${orden.length} activas</span></div>
@@ -539,17 +630,214 @@ function vistaDeudas(){
         return `<div class="item" style="align-items:flex-start"><span class="rank ${i===0?"on":""}">${i+1}</span><div class="grow stack" style="gap:6px">
           <div class="row"><p class="name">${esc(d.nombre)}</p><span class="amt">${$(d.saldo)}</span></div>
           <div class="bar ${i===0?"":"good"}"><i style="width:${pc}%"></i></div>
-          <p class="small muted">${+d.cuota>0&&d.frecuencia!=="ninguna"?`Cuota ${$(d.cuota)} ${d.frecuencia}`:"Sin cuota fija"}${+d.interes>0?` · ${d.interes}% mensual`:""} · ${pg?`libre en <b>${MESC[pg.m]} ${pg.y}</b>`:"sin fecha"}</p>
+          <p class="small muted">${+d.cuota>0&&d.frecuencia!=="ninguna"?`Cuota ${$(d.cuota)} ${d.frecuencia}`:"Sin cuota fija"}${+d.interes>0?` · ${(+d.interes).toLocaleString("es-CO",{maximumFractionDigits:2})}% mensual`:""} · ${pg?`libre en <b>${MESC[pg.m]} ${pg.y}</b>`:"sin fecha"}</p>
           ${i===0?`<span class="pill acc" style="align-self:flex-start">Recibe todo el extra</span>`:""}
           ${d.notas?`<p class="small muted">${esc(d.notas)}</p>`:""}
-          <div class="chips"><button data-abonar="${d.id}">Registrar abono</button></div>
+          <div class="chips">${d.esTarjeta?`<button data-vertc="${d.tarjetaId}">Ver tarjeta</button>`:`<button data-abonar="${d.id}">Registrar abono</button>`}</div>
         </div></div>`;}).join("") || `<div class="empty">No tienes deudas activas. Agrega una en Ajustes.</div>`}
     </div>
   </section>
+  ${vistaTarjetas()}
   ${pagadas.length?`<section class="card"><h2>Pagadas</h2><div class="list">${pagadas.map(d=>`<div class="item"><span class="rank ok">✓</span><div class="grow"><p class="name">${esc(d.nombre)}</p></div><span class="pill good">Pagada</span></div>`).join("")}</div></section>`:""}
   ${S.ahorros.length?`<section class="card"><h2>Ahorros fijos</h2><div class="list">${S.ahorros.map(a=>{const pc=+a.meta>0?Math.min(100,100*(+a.acumulado||0)/+a.meta):0; return `<div class="item" style="align-items:flex-start"><div class="grow stack" style="gap:6px"><div class="row"><p class="name">${esc(a.nombre)}</p><span class="amt">${$(a.acumulado)}${+a.meta>0?` <span class="muted small">/ ${$(a.meta)}</span>`:""}</span></div>${+a.meta>0?`<div class="bar good"><i style="width:${pc}%"></i></div>`:""}<p class="small muted">${$(a.cuota)} ${a.frecuencia}${a.notas?" · "+esc(a.notas):""}</p></div></div>`;}).join("")}</div></section>`:""}`;
 }
-function bindDeudas(){ bindGo(); document.querySelectorAll("[data-abonar]").forEach(b=>b.onclick=()=>{ S.tab="registrar"; S.regTipo="abono"; S.regRef=b.dataset.abonar; markTab(); render(); scrollTo(0,0); }); }
+function bindDeudas(){ bindGo(); bindTarjetas();
+  document.querySelectorAll("[data-vertc]").forEach(b=>b.onclick=()=>document.getElementById("tc-"+b.dataset.vertc)?.scrollIntoView({block:"start",behavior:"smooth"})); document.querySelectorAll("[data-abonar]").forEach(b=>b.onclick=()=>{ S.tab="registrar"; S.regTipo="abono"; S.regRef=b.dataset.abonar; markTab(); render(); scrollTo(0,0); }); }
+
+// ---------- Pagos de los próximos 7 días (spec 002, REQ-I1) ----------
+function pagosProximos(){
+  const items = [];
+  S.deudas.forEach(d=>{ if(+d.saldo>0 && +d.cuota>0 && d.frecuencia!=="ninguna") items.push({tipo:"abono", refId:d.id, nombre:d.nombre, clase:"Deuda", monto:Math.min(+d.cuota,+d.saldo), dias:d.dias, ventana:d.frecuencia==="quincenal"?10:20}); });
+  S.tarjetas.forEach(t=>{ const r=TC.resumen(t); if(r.aPagar>0.5 && +t.diaPago) items.push({tipo:"tarjeta", refId:t.id, nombre:t.nombre, clase:"Tarjeta", monto:r.aPagar, dias:[+t.diaPago], ventana:20}); });
+  S.ahorros.forEach(a=>{ if(ahorroActivo(a) && +a.cuota>0 && a.frecuencia!=="ninguna") items.push({tipo:"ahorro", refId:a.id, nombre:a.nombre, clase:"Ahorro", monto:+a.cuota, dias:a.dias, ventana:a.frecuencia==="quincenal"?10:20}); });
+  const pagado = (it,f) => { const hasta=TC.iso(f), desde=TC.iso(new Date(f.getTime()-it.ventana*86400000));
+    return S.movs.some(m=>m.tipo===it.tipo && m.refId===it.refId && (m.fecha||"")>=desde && (m.fecha||"")<=hasta); };
+  return TC.pagosProximos(items, pagado);
+}
+function vistaPagosProximos(){
+  const lista = pagosProximos();
+  const sinFecha = S.tarjetas.filter(t=>TC.resumen(t).saldo>0.5 && !(+t.diaPago && +t.diaCorte));
+  const falta = sinFecha.map(t=>`<div class="notice"><b>Faltan las fechas de «${esc(t.nombre)}».</b> Escribe el día de corte y el día de pago para avisarte cuándo pagar. <button class="ghost" data-tcir="${t.id}">Completar</button></div>`).join("");
+  if(!lista.length) return falta;
+  const pill = n => n===0?`<span class="pill bad">Hoy</span>`:n===1?`<span class="pill warn">Mañana</span>`:n<=3?`<span class="pill warn">En ${n} días</span>`:`<span class="pill">En ${n} días</span>`;
+  const hoy = lista.filter(x=>x.enDias===0);
+  return `${falta}<section class="card" id="pagosProx">
+    <div class="row"><h2>Pagos de los próximos 7 días</h2><span class="pill num">${$(lista.reduce((s,x)=>s+x.monto,0))}</span></div>
+    ${hoy.length?`<p style="color:var(--bad);margin:0"><b>Hoy pagas ${hoy.map(x=>esc(x.nombre)).join(", ")}.</b></p>`:""}
+    <div class="list">${lista.map(x=>`<div class="item"><div class="grow"><p class="name">${esc(x.nombre)}</p><p class="small muted">${x.clase} · ${x.fecha.getDate()} de ${MES[x.fecha.getMonth()]}</p></div>
+      <div class="stack" style="gap:4px;align-items:flex-end"><span class="amt" style="${x.enDias===0?"color:var(--bad)":""}">${$(x.monto)}</span>${pill(x.enDias)}</div>
+      <button class="ghost small" data-pagarprox="${x.tipo}:${x.refId}">Pagar</button></div>`).join("")}</div>
+    <p class="small muted">Cuando registras el pago, sale de esta lista.</p>
+  </section>`;
+}
+function irAPagar(tipo, refId){
+  if(tipo==="tarjeta"){ S.tab="deudas"; S.tcForm={modo:"pago", tid:refId}; }
+  else { S.tab="registrar"; S.regTipo=tipo==="ahorro"?"ahorro":"abono"; S.regRef=refId; }
+  markTab(); render();
+  const el = document.getElementById("tc-"+refId); if(el) el.scrollIntoView({block:"start"}); else scrollTo(0,0);
+}
+
+// ---------- Tarjetas de crédito (spec 002, REQ-H) ----------
+const leerTasa = v => { v=String(v||"").trim().replace(/[%\s]/g,""); if(v.includes(",")) v=v.replace(/\./g,"").replace(",","."); return Math.max(0, parseFloat(v)||0); };
+const pct = v => (+v||0).toLocaleString("es-CO",{maximumFractionDigits:2});
+function interesRestante(c, t){ // intereses que faltan por pagar si se paga solo la cuota
+  let x = {...c}, total = 0;
+  for(let i=0;i<60 && TC.vigente(x);i++){ const q=TC.cuotaCompra(x,t); total += q.interes + q.comision; x = {...x, cuotasPagadas:(+x.cuotasPagadas||0)+1}; }
+  return total;
+}
+function formTarjeta(t){
+  t = t || {tipoTasa:"ea", comisionModo:"compra"};
+  return `<form class="stack erow" data-tcform="tarjeta" data-tid="${t.id||""}" novalidate>
+    <label class="f full">Nombre<input data-k="nombre" value="${esc(t.nombre||"")}" placeholder="Ej: Tarjeta de crédito Nu" required></label>
+    <div class="grid2">
+      <label class="f">Cupo total<input data-k="cupo" inputmode="numeric" value="${t.cupo||""}"></label>
+      <label class="f">Comisión por compra a cuotas<input data-k="comision" inputmode="numeric" value="${t.comision||""}" placeholder="0"></label>
+      <label class="f">Día de corte<input data-k="diaCorte" inputmode="numeric" value="${t.diaCorte||""}" placeholder="1 a 31"></label>
+      <label class="f">Día de pago<input data-k="diaPago" inputmode="numeric" value="${t.diaPago||""}" placeholder="1 a 31"></label>
+      <label class="f">Tasa de interés %<input data-k="tasa" inputmode="decimal" value="${t.tasa?pct(t.tasa):""}" placeholder="Ej: 28,32"></label>
+      <label class="f">La tasa es<select data-k="tipoTasa"><option value="ea" ${t.tipoTasa!=="mv"?"selected":""}>Efectiva anual (E.A.)</option><option value="mv" ${t.tipoTasa==="mv"?"selected":""}>Mensual (M.V.)</option></select></label>
+      <label class="f full">La comisión se cobra<select data-k="comisionModo"><option value="compra" ${t.comisionModo!=="cuota"?"selected":""}>Una vez por compra (con la primera cuota)</option><option value="cuota" ${t.comisionModo==="cuota"?"selected":""}>En cada cuota</option></select></label>
+    </div>
+    <p class="small muted">Las compras a 1 cuota no cobran interés ni comisión.</p>
+    <p class="small tcerr" style="color:var(--bad)" hidden></p>
+    <div class="grid2"><button class="primary" type="submit">Guardar tarjeta</button><button type="button" data-tca="cancelar">Cancelar</button></div>
+    ${t.id?`<button type="button" class="ghost danger" data-tca="quitartc" data-tid="${t.id}">Quitar tarjeta</button>`:""}
+  </form>`;
+}
+function formCompra(t, c){
+  c = c || {cuotas:1, cuotasPagadas:0, fecha:hoyISO()};
+  return `<form class="stack erow" data-tcform="compra" data-tid="${t.id}" data-cid="${c.id||""}" novalidate>
+    <label class="f full">¿Qué compraste?<input data-k="descripcion" value="${esc(c.descripcion||"")}" placeholder="Ej: Mercado"></label>
+    <div class="grid2">
+      <label class="f">Valor de la compra<input data-k="valor" inputmode="numeric" value="${c.valor?Math.round(c.valor):""}"></label>
+      <label class="f">Número de cuotas<input data-k="cuotas" inputmode="numeric" value="${c.cuotas||1}"></label>
+      <label class="f">Fecha de compra<input data-k="fecha" type="date" value="${esc(c.fecha||"")}"></label>
+      <label class="f">Cuotas ya pagadas<input data-k="cuotasPagadas" inputmode="numeric" value="${c.cuotasPagadas||0}"></label>
+    </div>
+    <label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-k="sinInteres" ${c.sinInteres?"checked":""}> Sin intereses (promoción del banco)</label>
+    <p class="small tcerr" style="color:var(--bad)" hidden></p>
+    <div class="grid2"><button class="primary" type="submit">Guardar compra</button><button type="button" data-tca="cancelar">Cancelar</button></div>
+  </form>`;
+}
+function formPago(t, r){
+  return `<form class="stack erow" data-tcform="pago" data-tid="${t.id}" novalidate>
+    <div class="grid2">
+      <label class="f">Valor pagado<input data-k="monto" class="money" inputmode="numeric" value="${$(r.aPagar)}"></label>
+      <label class="f">Fecha<input data-k="fecha" type="date" value="${hoyISO()}"></label>
+    </div>
+    <p class="small muted">Primero cubre las cuotas del mes; si pagas más, lo extra baja el capital de la compra que más interés cobra.</p>
+    <p class="small tcerr" style="color:var(--bad)" hidden></p>
+    <div class="grid2"><button class="primary" type="submit">Guardar pago</button><button type="button" data-tca="cancelar">Cancelar</button></div>
+  </form>`;
+}
+function vistaTarjetas(){
+  const F = S.tcForm || {};
+  const cards = S.tarjetas.slice().sort((a,b)=>(a.nombre||"").localeCompare(b.nombre||"")).map(t=>{
+    const r = TC.resumen(t), im = TC.tasaMensual(t.tasa, t.tipoTasa);
+    const vig = (t.compras||[]).filter(TC.vigente), pagadas = (t.compras||[]).filter(c=>!TC.vigente(c));
+    const fechaTxt = d => d ? `${d.getDate()} de ${MES[d.getMonth()]}` : "sin fecha";
+    if(F.tid===t.id && F.modo==="tarjeta") return `<div class="card" id="tc-${t.id}"><h2>Editar tarjeta</h2>${formTarjeta(t)}</div>`;
+    const compras = vig.map(c=>{
+      if(F.tid===t.id && F.modo==="compra" && F.cid===c.id) return formCompra(t,c);
+      const q = TC.cuotaCompra(c,t), n = (+c.cuotasPagadas||0)+1, cuotas = +c.cuotas||1;
+      const partes = [`${$(q.capital)} capital`]; if(q.interes>0.5) partes.push(`${$(q.interes)} interés`); if(q.comision>0) partes.push(`${$(q.comision)} comisión`);
+      const ir = interesRestante(c,t);
+      return `<div class="item" style="align-items:flex-start"><div class="grow stack" style="gap:4px">
+        <div class="row"><p class="name">${esc(c.descripcion||"Compra")}</p><span class="amt">${$(q.total)}</span></div>
+        <p class="small muted">Cuota ${n} de ${cuotas} · ${partes.join(" + ")}</p>
+        <p class="small muted">Debes ${$(q.saldo)} de ${$(c.valor)}${TC.sinInteres(c)?" · sin interés":ir>0.5?` · te faltan ${$(ir)} en intereses y comisiones`:""}</p>
+        <div class="chips"><button class="small" data-tca="editarcompra" data-tid="${t.id}" data-cid="${c.id}">Editar</button><button class="small ghost danger" data-tca="quitarcompra" data-tid="${t.id}" data-cid="${c.id}">Quitar</button></div>
+      </div></div>`;}).join("");
+    const nueva = F.tid===t.id && F.modo==="compra" && !F.cid ? formCompra(t) : "";
+    const pago = F.tid===t.id && F.modo==="pago" ? formPago(t,r) : "";
+    const usado = +t.cupo>0 ? Math.min(100,100*r.saldo/+t.cupo) : 0;
+    return `<div class="card" id="tc-${t.id}" style="box-shadow:none;border:1px solid var(--line)">
+      <div class="row"><h2>${esc(t.nombre)}</h2>${r.aPagar>0.5?`<span class="pill acc">Pagas ${$(r.aPagar)}</span>`:`<span class="pill good">Al día</span>`}</div>
+      <div class="grid2 small">
+        <div><p class="label">Próximo pago</p><p class="amt">${fechaTxt(r.pago)}</p></div>
+        <div><p class="label">Próximo corte</p><p class="amt">${fechaTxt(r.corte)}</p></div>
+        <div><p class="label">Debes</p><p class="amt">${$(r.saldo)}</p></div>
+        <div><p class="label">Cupo disponible</p><p class="amt">${r.disponible==null?"—":$(r.disponible)}</p></div>
+      </div>
+      ${+t.cupo>0?`<div class="bar ${usado>80?"":"good"}"><i style="width:${usado}%"></i></div>`:""}
+      <p class="small muted">Interés ${pct(t.tasa)}% ${t.tipoTasa==="mv"?"mensual":"E.A."}${t.tipoTasa!=="mv"&&im>0?` (≈ ${pct(im*100)}% mensual)`:""}${+t.comision>0?` · comisión ${$(t.comision)} ${t.comisionModo==="cuota"?"por cuota":"por compra a cuotas"}`:""}${r.interes+r.comision>0.5?` · este mes: ${$(r.interes+r.comision)} en intereses y comisiones`:""}</p>
+      ${pago}
+      <div class="list">${compras || `<div class="empty small">Sin compras pendientes.</div>`}</div>
+      ${nueva}
+      ${pagadas.length?`<p class="small muted">${pagadas.length} ${pagadas.length===1?"compra pagada":"compras pagadas"} · <button class="ghost small" data-tca="limpiar" data-tid="${t.id}">Borrar de la lista</button></p>`:""}
+      <div class="chips"><button data-tca="nuevacompra" data-tid="${t.id}">Agregar compra</button>${r.saldo>0.5?`<button data-tca="pagar" data-tid="${t.id}">Registrar pago</button>`:""}<button class="ghost" data-tca="editartc" data-tid="${t.id}">Editar tarjeta</button></div>
+    </div>`;
+  }).join("");
+  return `<section class="card" id="tarjetas"><div class="row"><h2>Tarjetas de crédito</h2><span class="pill">${S.tarjetas.length}</span></div>
+    <p class="small muted">Cada tarjeta entra en tu plan como una deuda más. Su cuota del mes es la suma de las cuotas de sus compras.</p>
+    ${cards || (F.modo==="tarjeta" && !F.tid ? "" : `<div class="empty small">No tienes tarjetas registradas.</div>`)}
+    ${F.modo==="tarjeta" && !F.tid ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><h2>Nueva tarjeta</h2>${formTarjeta()}</div>` : `<button data-tca="nuevatc">Agregar tarjeta</button>`}
+  </section>`;
+}
+function bindTarjetas(){
+  const T = id => S.tarjetas.find(t=>t.id===id);
+  const guardarT = t => Store.set("tarjetas", t.id, sinId(t));
+  const abrir = (f, foco) => { S.tcForm=f; render(); const el=document.querySelector("[data-tcform] input"); if(el && foco!==false){ el.focus(); el.closest(".card")?.scrollIntoView({block:"start"}); } };
+  document.querySelectorAll("[data-tca]").forEach(b=>b.onclick=async()=>{
+    const a=b.dataset.tca, tid=b.dataset.tid, cid=b.dataset.cid, t=T(tid);
+    if(a==="cancelar"){ S.tcForm=null; document.activeElement?.blur(); render(); return; }
+    if(a==="nuevatc") return abrir({modo:"tarjeta"});
+    if(a==="editartc") return abrir({modo:"tarjeta", tid});
+    if(a==="nuevacompra") return abrir({modo:"compra", tid});
+    if(a==="editarcompra") return abrir({modo:"compra", tid, cid});
+    if(a==="pagar") return abrir({modo:"pago", tid});
+    if(a==="quitarcompra"||a==="quitartc"||a==="limpiar"){
+      if(b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Toca otra vez para confirmar"; return; }
+      if(a==="quitartc"){ S.tcForm=null; await Store.del("tarjetas", tid); toast("Tarjeta quitada"); return; }
+      const compras = a==="limpiar" ? (t.compras||[]).filter(TC.vigente) : (t.compras||[]).filter(c=>c.id!==cid);
+      await guardarT({...t, compras}); toast(a==="limpiar"?"Lista limpia":"Compra quitada"); return;
+    }
+  });
+  document.querySelectorAll("form[data-tcform]").forEach(form=>{
+    const v = k => form.querySelector(`[data-k="${k}"]`);
+    const err = t => { const e=form.querySelector(".tcerr"); e.textContent=t; e.hidden=false; };
+    const m = v("monto"); if(m) m.addEventListener("blur", ()=>{ const n=num(m.value); m.value=n?$(n):""; });
+    form.addEventListener("submit", async e=>{
+      e.preventDefault();
+      const tipo=form.dataset.tcform, tid=form.dataset.tid, btn=form.querySelector("button[type=submit]");
+      const dia = k => { const n=parseInt(v(k).value,10); return n>=1&&n<=31 ? n : null; };
+      try{
+        if(tipo==="tarjeta"){
+          const nombre=v("nombre").value.trim(); if(!nombre) return err("Escribe el nombre de la tarjeta.");
+          if(v("diaCorte").value && !dia("diaCorte") || v("diaPago").value && !dia("diaPago")) return err("Los días de corte y de pago van de 1 a 31.");
+          const prev = T(tid) || {compras:[]}; const id = tid || uid();
+          btn.disabled=true;
+          await guardarT({...prev, id, nombre, cupo:num(v("cupo").value), comision:num(v("comision").value), diaCorte:dia("diaCorte"), diaPago:dia("diaPago"),
+            tasa:leerTasa(v("tasa").value), tipoTasa:v("tipoTasa").value, comisionModo:v("comisionModo").value});
+          S.tcForm=null; toast("Tarjeta guardada");
+        }
+        if(tipo==="compra"){
+          const t=T(tid), cid=form.dataset.cid;
+          const valor=num(v("valor").value), cuotas=parseInt(v("cuotas").value,10), pagadas=parseInt(v("cuotasPagadas").value||"0",10);
+          if(!(valor>0)) return err("Escribe el valor de la compra.");
+          if(!(cuotas>=1&&cuotas<=48)) return err("El número de cuotas va de 1 a 48.");
+          if(!(pagadas>=0&&pagadas<cuotas)) return err("Las cuotas ya pagadas deben ser menos que el total de cuotas.");
+          const prev = (t.compras||[]).find(c=>c.id===cid) || {abonoCapital:0};
+          const compra = {...prev, id:cid||uid(), descripcion:v("descripcion").value.trim()||"Compra", valor, cuotas, cuotasPagadas:pagadas, fecha:v("fecha").value||"", sinInteres:v("sinInteres").checked};
+          btn.disabled=true;
+          await guardarT({...t, compras:(t.compras||[]).filter(c=>c.id!==compra.id).concat(compra)});
+          S.tcForm=null; toast("Compra guardada");
+        }
+        if(tipo==="pago"){
+          const t=T(tid), monto=num(v("monto").value), fecha=v("fecha").value||hoyISO();
+          if(!(monto>0)) return err("Escribe el valor que pagaste.");
+          const {detalle, sobrante} = TC.repartirPago(t, monto, TC.deISO(fecha));
+          btn.disabled=true;
+          const mov = {tipo:"tarjeta", monto, fecha, categoria:t.nombre, refId:t.id, detalle, nota:sobrante>0.5?`Sobraron ${$(sobrante)}`:"", creado:Date.now()};
+          await Store.set("movimientos", uid(), mov);
+          await aplicar(mov);
+          S.tcForm=null; toast(TC.resumen(TC.aplicarDetalle(t,detalle)).saldo<=0.5?`¡${t.nombre} quedó en ceros!`:"Pago guardado");
+        }
+        document.activeElement?.blur(); render();
+      }catch(x){ console.warn(x); err("No se pudo guardar. Inténtalo de nuevo."); btn.disabled=false; }
+    });
+  });
+}
 
 function vistaRegistrar(){
   const p = S.perfil; const t = S.regTipo;
@@ -609,8 +897,8 @@ function bindRegistrar(){
 }
 
 function vistaPlan(){
-  const p = S.perfil; const sim = simular(p,S.deudas,S.ahorros); const base = simular(p,S.deudas,S.ahorros,{soloMinimos:true});
-  const orden = ordenar(S.deudas,p.estrategia);
+  const p = S.perfil; const sim = simular(p,deudasPlan(),S.ahorros); const base = simular(p,deudasPlan(),S.ahorros,{soloMinimos:true});
+  const orden = ordenar(deudasPlan(),p.estrategia);
   const hitos = [];
   if(sim.miniListo && sim.miniListo!=="ya") hitos.push({f:sim.miniListo, t:`Mini fondo de ${$(sim.mini)} listo`});
   orden.forEach(d=>{ const pg=sim.pagadas[d.id]; if(pg) hitos.push({f:pg, t:`${d.nombre} pagada`}); });
@@ -731,7 +1019,7 @@ function vistaAjustes(){
     <p class="small" id="bkMsg" hidden></p>
   </section>`;
 }
-function datosCopia(){ return {app:"bola-de-nieve", version:1, exportado:hoyISO(), perfil:S.perfil, deudas:S.deudas, ahorros:S.ahorros, movs:S.movs}; }
+function datosCopia(){ return {app:"bola-de-nieve", version:1, exportado:hoyISO(), perfil:S.perfil, deudas:S.deudas, ahorros:S.ahorros, tarjetas:S.tarjetas, movs:S.movs}; }
 function bindCopia(){
   const msg = t => { const m=document.getElementById("bkMsg"); m.textContent=t; m.hidden=false; };
   document.getElementById("bkExport").onclick = () => {
@@ -758,10 +1046,10 @@ function bindCopia(){
     e.stopImmediatePropagation();
     const d = S._pendiente; S._pendiente=null; btn.disabled=true;
     try{
-      if(S.modo==="local"){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.movs=d.movs||[]; localSave(); }
+      if(S.modo==="local"){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.tarjetas=d.tarjetas||[]; S.movs=d.movs||[]; localSave(); }
       else {
         await Store.set("ajustes","perfil",d.perfil);
-        for(const c of [["deudas",d.deudas],["ahorros",d.ahorros],["movimientos",d.movs]]) for(const x of (c[1]||[])) await Store.set(c[0], x.id, sinId(x));
+        for(const c of [["deudas",d.deudas],["ahorros",d.ahorros],["tarjetas",d.tarjetas],["movimientos",d.movs]]) for(const x of (c[1]||[])) await Store.set(c[0], x.id, sinId(x));
       }
       toast("Copia cargada"); render();
     }catch{ msg("No se pudo cargar la copia. Inténtalo de nuevo."); btn.disabled=false; }

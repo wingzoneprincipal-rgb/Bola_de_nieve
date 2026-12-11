@@ -8,7 +8,7 @@
 //   CORREO_DUENO  correo permitido
 // Enlace a la base: DB (D1)
 
-const COLECCIONES = new Set(["ajustes", "deudas", "ahorros", "movimientos"]);
+const COLECCIONES = new Set(["ajustes", "deudas", "ahorros", "tarjetas", "movimientos"]);
 const MAX_BYTES = 64 * 1024;
 const ID_OK = /^[A-Za-z0-9_\-.~:@+]{1,100}$/;
 

@@ -4,10 +4,11 @@
 Nueva colección `tarjetas` (una por tarjeta) con sus compras adentro, para que la sincronización (spec 001 §6) no cambie:
 ```
 tarjetas/{id}
-  nombre, diaCorte, diaPago, tasa, tipoTasa ("mv" | "ea"), cupo
-  compras: [{ id, descripcion, valor, fecha, cuotas, tasa?, tipoTasa?, cuotasPagadas, abonoCapital }]
+  nombre, diaCorte, diaPago, tasa, tipoTasa ("mv" | "ea"), cupo, comision, comisionModo ("compra" | "cuota")
+  compras: [{ id, descripcion, valor, fecha, cuotas, sinInteres, cuotasPagadas, abonoCapital }]
 ```
-`movimientos` gana `tarjetaId` en los pagos de tarjeta para poder revertirlos. La API acepta la colección `tarjetas`.
+Los pagos de tarjeta son `movimientos` con `tipo: "tarjeta"`, `refId` = id de la tarjeta y `detalle: [{c: compraId, n: cuotas, k: abono a capital}]`; borrar el movimiento resta ese detalle (P5).
+El cálculo vive en el bloque `// <tarjetas-motor>` de `index.html` (objeto `TC`), que `pruebas/tarjetas.test.js` extrae y prueba. La API acepta la colección `tarjetas`.
 
 ## 2. Cálculo
 - `tasaMensual(t)`: M.V. tal cual; E.A. → `(1+t)^(1/12) − 1`.
@@ -18,8 +19,7 @@ tarjetas/{id}
 
 ## 3. Interfaz
 - Pestaña **Deudas**: sección "Tarjetas" con cada tarjeta (total del mes, fechas, cupo) y botón "Ver compras".
-- **Ajustes → Tarjetas**: crear y editar tarjetas; dentro, agregar compras.
-- **Registrar → Abono**: las tarjetas aparecen en la lista; el monto se llena solo con el total del mes.
+- Las tarjetas se crean, editan y pagan en la misma sección de **Deudas** (no en Ajustes): cada tarjeta tiene "Agregar compra", "Registrar pago" (con el total del mes ya escrito) y "Editar tarjeta".
 - **Inicio**: tarjeta "Pagos de los próximos 7 días" arriba del paso actual.
 
 ## 4. Avisos fuera de la app (según la opción elegida)
