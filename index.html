@@ -849,10 +849,11 @@ function bindTarjetas(){
   });
 }
 
+const GASTOS_FIJOS = ["Pensión del colegio", "Matrícula del colegio", "Útiles escolares", "Imprevisto", "Otro"]; // REQ-B1
 const INGRESOS_EXTRA = ["Pago de prima", "Pago de subsidio", "Ingreso extra"]; // REQ-B1
 function vistaRegistrar(){
   const p = S.perfil; const t = S.regTipo;
-  const cats = (p.gastosVida||[]).map(g=>g.nombre).concat(["Imprevisto","Otro"]);
+  const cats = [...new Set((p.gastosVida||[]).map(g=>g.nombre).concat(GASTOS_FIJOS))];
   const deudasVivas = S.deudas.filter(d=>+d.saldo>0);
   const f = fase(p);
   let extra = "";
