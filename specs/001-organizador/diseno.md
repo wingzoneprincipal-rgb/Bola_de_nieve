@@ -56,7 +56,8 @@ Interfaz única para la vista: `set(col,id,data)` y `del(col,id)`; una escritura
 - **Seguridad:** Access con política "correo del dueño". Además, cada petición verifica el JWT `Cf-Access-Jwt-Assertion` (firma con las llaves del equipo, `aud` del proyecto y correo permitido en la variable `CORREO_DUENO`). Sin JWT válido → 403.
 - **Cliente:** modo `nube` del `Store`: lee todo al abrir, consulta cambios al volver a la página y cada 30 s, escribe al instante y guarda una copia en `localStorage` para trabajar sin conexión; reintenta lo pendiente al reconectar (REQ-G3). Gana la última escritura.
 - **Despliegue:** `herramientas/desplegar.sh`: pruebas → `construir.mjs` mete el HTML y la API en `dist/_worker.js` → esbuild lo junta en un archivo → se sube con la API de Pages (`manifest={}`, sin archivos sueltos). *Cambio del 2026-12-11:* `wrangler pages deploy` falla desde el entorno de Claude Code porque la subida de archivos usa un token temporal que el proxy reemplaza; con todo en `_worker.js` no hay archivos que subir.
-- **Configuración en Cloudflare:** base `bola-de-nieve` (id en `wrangler.toml`) enlazada como `DB` en producción. Variables `EQUIPO`, `AUD` y `CORREO_DUENO` pendientes de T-14: mientras falten, la API responde 403 y la página trabaja solo en el navegador.
+- **Configuración en Cloudflare:** base `bola-de-nieve` (id en `wrangler.toml`) enlazada como `DB` en producción. Variables `EQUIPO`, `AUD` y `CORREO_DUENO` (secreta) puestas el 2026-12-11; si faltan, la API responde 403 y la página trabaja solo en el navegador.
+- **Access:** equipo `winter-paper-baa6`, aplicación "Mi Bola de Nieve" para `bola-de-nieve.pages.dev` y `*.bola-de-nieve.pages.dev`, inicio de sesión solo con código por correo, sesión de 30 días, política "Solo el dueño".
 - **Rutas:** `/` página, `/api/…` API, cualquier otra ruta redirige a `/`. Cabeceras `noindex`, `nosniff` y `same-origin` en todo.
 
 ## 7. Interfaz

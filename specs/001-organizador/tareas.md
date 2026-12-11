@@ -27,6 +27,6 @@ Reglas (P1, P6):
 - [x] **T-12 API y base D1** — `functions/api/[[ruta]].js`, `wrangler.toml`, crear la base y la tabla (diseño §6), verificación del JWT de Access y pruebas con peticiones sin JWT, con JWT de otro correo y válidas. (REQ-G1, G2)
 - [x] **T-13 Modo nube en la página** — `Store` modo `nube` con copia local y reintentos; indicador "Sincronizado / Sin conexión / Cambios pendientes". (REQ-G1, G3)
 - [ ] **T-14 🧑 Proteger con Access** — el dueño activa Zero Trust (guía `docs/02-activar-access.md`) y confirma el correo permitido; Claude Code crea la aplicación de Access para `bola-de-nieve.pages.dev` y `*.bola-de-nieve.pages.dev` con la política de ese correo y pone `EQUIPO`, `AUD` y `CORREO_DUENO` en el proyecto. (REQ-G2)
-  *Hecho cuando:* abrir la página en una ventana privada pide el código del correo.
+  *Hecho cuando:* abrir la página en una ventana privada pide el código del correo. — Configurado el 2026-12-11; falta la prueba del dueño.
 - [ ] **T-15 Despliegue y migración** — primer despliegue hecho (2026-12-11, `herramientas/desplegar.sh`); falta que el dueño cargue su copia de seguridad (REQ-G4) y actualizar README y diseño.
   *Hecho cuando:* el dueño anota un gasto en el celular y lo ve en el computador sin hacer nada más.
