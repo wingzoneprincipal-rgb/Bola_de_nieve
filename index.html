@@ -262,15 +262,50 @@ const TC = (() => {
       return movs.some(m=>m.tipo===it.tipo && m.refId===it.refId && (m.fecha||"")>=desde && (m.fecha||"")<=hasta); };
     return pagosProximos(items, pagado, hoy, dias);
   }
-  return {pagosDe, esAvance, tasaMensual, sinInteres, saldoCompra, vigente, cuotaCompra, primerPago, proxima, resumen, comoDeuda, repartirPago, aplicarDetalle, pagosProximos, iso, deISO, inicioDia};
+  // ---------- Crédito hipotecario en UVR (spec 003) ----------
+  const esHipoteca = d => d && d.tipo==="hipoteca";
+  const tasaMesEA = ea => Math.pow(1+(+ea||0)/100, 1/12) - 1;
+  // Valor de la UVR en una fecha, desde el valor del extracto y la inflación estimada
+  const uvrEn = (h, fecha) => (+h.valorUVR||0) * Math.pow(1+(+h.inflacionUVR||0)/100, ((inicioDia(fecha)-deISO(h.fechaUVR||iso(fecha)))/DIA)/365);
+  const otrosHip = h => (+h.seguroUVR||0) + (+h.otrosUVR||0);
+  const cuotaHipPesos = (h, fecha=new Date()) => ((+h.cuotaUVR||0) + otrosHip(h)) * uvrEn(h, fecha);
+  // Proyección mes a mes. Cuota fija en UVR = capital + interés; seguros y cargos aparte.
+  // "extra" (pesos al mes) se abona a capital y reduce el plazo.
+  function proyeccionHip(h, {extra=0, desde=new Date(), max=480}={}){
+    const i = tasaMesEA(h.tasaEA), otros = otrosHip(h), cuota = +h.cuotaUVR||0;
+    let saldo = +h.saldoUVR||0; const filas = []; let intereses=0, capital=0, seguros=0, total=0;
+    for(let k=0; k<max && saldo>0.01 && cuota>0; k++){
+      const f = new Date(desde.getFullYear(), desde.getMonth()+k, 15), uvr = uvrEn(h, f);
+      const int = saldo*i, cap = Math.max(0, Math.min(saldo, cuota-int)); saldo -= cap;
+      const ext = Math.max(0, Math.min(saldo, (+extra||0)/uvr)); saldo -= ext;
+      const fila = {k, fecha:f, uvr, interes:int*uvr, capital:cap*uvr, extra:ext*uvr, seguros:otros*uvr, saldoUVR:saldo, saldo:saldo*uvr};
+      fila.cuota = fila.interes + fila.capital + fila.seguros;
+      intereses += fila.interes; capital += fila.capital + fila.extra; seguros += fila.seguros; total += fila.cuota + fila.extra;
+      filas.push(fila);
+    }
+    return {filas, meses:filas.length, fin:filas.length ? filas[filas.length-1].fecha : null, intereses, capital, seguros, total, termina:saldo<=0.01};
+  }
+  // Datos que el resto de la app lee como una deuda normal (lista de pagos, avisos)
+  const hipSinc = (h, hoy=new Date()) => ({...h, saldo:Math.round((+h.saldoUVR||0)*uvrEn(h,hoy)), cuota:Math.round(cuotaHipPesos(h,hoy)), frecuencia:"mensual", dias:+h.diaPago?[+h.diaPago]:[]});
+  // Registrar un pago: si cubre lo vencido del extracto, pone al día la mora; si no, cuota por cuota; lo que sobra va a capital.
+  function pagarHip(h, monto, fecha=new Date()){
+    const uvr = uvrEn(h, fecha), i = tasaMesEA(h.tasaEA), cuota = +h.cuotaUVR||0, total = cuota + otrosHip(h);
+    let saldo = +h.saldoUVR||0, mora = +h.cuotasEnMora||0, pendiente = +h.pagoPendiente||0, m = (+monto||0)/uvr, cubiertas = 0;
+    const unaCuota = () => { saldo -= Math.max(0, Math.min(saldo, cuota - saldo*i)); cubiertas++; };
+    if(mora>0 && pendiente>0 && (+monto||0) >= pendiente - 1000){ for(let n=0;n<=mora;n++) unaCuota(); m -= pendiente/uvr; mora = 0; pendiente = 0; }
+    else while(m >= total - 0.5 && saldo > 0.01){ unaCuota(); m -= total; if(mora>0) mora--; }
+    let abono = 0; if(m > 0.5 && saldo > 0.01){ abono = Math.min(m, saldo); saldo -= abono; }
+    return {...h, saldoUVR:saldo, cuotasEnMora:mora, pagoPendiente:pendiente, cuotaActual:(+h.cuotaActual||0)+cubiertas, abonoUVR:abono, cubiertas};
+  }
+  return {esHipoteca, tasaMesEA, uvrEn, cuotaHipPesos, proyeccionHip, hipSinc, pagarHip, pagosDe, esAvance, tasaMensual, sinInteres, saldoCompra, vigente, cuotaCompra, primerPago, proxima, resumen, comoDeuda, repartirPago, aplicarDetalle, pagosProximos, iso, deISO, inicioDia};
 })();
 // </tarjetas-motor>
 
 // ---------- estado ----------
 const DEFAULT_PERFIL = { ingresos:[], gastosVida:[], fondo:{mini:1000000, objetivo:0, meses:3, saldo:0}, inversion:{saldo:0}, estrategia:"bola" };
-const S = { perfil:null, deudas:[], ahorros:[], tarjetas:[], movs:[], tab:"inicio", modo:"cargando", regTipo:"gasto", tcForm:null, loaded:{perfil:false,deudas:false,ahorros:false,tarjetas:false,movs:false} };
+const S = { perfil:null, deudas:[], ahorros:[], tarjetas:[], movs:[], tab:"inicio", modo:"cargando", regTipo:"gasto", tcForm:null, hipForm:null, loaded:{perfil:false,deudas:false,ahorros:false,tarjetas:false,movs:false} };
 // Deudas del plan: las normales más cada tarjeta con saldo (spec 002, REQ-H6)
-const deudasPlan = () => S.deudas.concat(S.tarjetas.map(t=>TC.comoDeuda(t)).filter(d=>d.saldo>0.5));
+const deudasPlan = () => S.deudas.filter(d=>!TC.esHipoteca(d)).concat(S.tarjetas.map(t=>TC.comoDeuda(t)).filter(d=>d.saldo>0.5));
 
 // ---------- almacenamiento (db privado, o este dispositivo como respaldo) ----------
 const LS_KEY = "bola-de-nieve-v1";
@@ -431,6 +466,7 @@ function simular(p, deudasIn, ahorrosIn, opts={}){
   for(let i=0;i<120;i++){
     deudas.forEach(d=>{ if(d.saldo>0 && +d.interes>0) d.saldo *= 1 + (+d.interes)/100; });
     let disp = ing - vida;
+    S.deudas.filter(TC.esHipoteca).forEach(h=>{ disp -= TC.cuotaHipPesos(h, new Date(y,m,15)); }); // spec 003: cuota del apartamento
     ahorros.forEach(a=>{ if(ahorroActivo(a)){ const c=mensual(a); disp-=c; a.acumulado+=c; } });
     deudas.forEach(d=>{ if(d.saldo>0){ const c=Math.min(d.saldo, mensual(d)); d.saldo-=c; disp-=c; } });
     if(disp<0){ deficit = true; disp = 0; }
@@ -477,7 +513,7 @@ function proximoIngreso(p){
   const e = eventos[idx]; const sig = eventos[(idx+1)%eventos.length];
   const enVentana = dia => sig.dia > e.dia ? (dia>=e.dia && dia<sig.dia) : (dia>=e.dia || dia<sig.dia);
   const obligaciones = [];
-  deudasPlan().forEach(d=>{ if((+d.saldo||0)>0 && +d.cuota>0 && d.frecuencia!=="ninguna") (d.dias||[]).forEach(di=>{ if(enVentana(+di)) obligaciones.push({nombre:d.nombre, monto:Math.min(+d.cuota,+d.saldo), tipo:d.esTarjeta?"Pago tarjeta":"Cuota deuda"}); }); });
+  deudasPlan().concat(S.deudas.filter(TC.esHipoteca).map(h=>TC.hipSinc(h))).forEach(d=>{ if((+d.saldo||0)>0 && +d.cuota>0 && d.frecuencia!=="ninguna") (d.dias||[]).forEach(di=>{ if(enVentana(+di)) obligaciones.push({nombre:d.nombre, monto:Math.min(+d.cuota,+d.saldo), tipo:d.esTarjeta?"Pago tarjeta":d.tipo==="hipoteca"?"Cuota crédito hipotecario":"Cuota deuda"}); }); });
   S.ahorros.forEach(a=>{ if(ahorroActivo(a) && +a.cuota>0) (a.dias||[]).forEach(di=>{ if(enVentana(+di)) obligaciones.push({nombre:a.nombre, monto:+a.cuota, tipo:"Ahorro"}); }); });
   const ingMes = ingresoMensual(p) || 1;
   const vida = Math.round(gastosVidaMes(p) * e.monto / ingMes);
@@ -495,9 +531,9 @@ function render(){
   const fn = {inicio:vistaInicio, deudas:vistaDeudas, registrar:vistaRegistrar, plan:vistaPlan, ajustes:vistaAjustes}[S.tab];
   // Conserva lo que se está escribiendo en Registrar/Ajustes cuando llegan datos nuevos
   const focused = document.activeElement && v.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
-  if(focused && (S.tab==="registrar"||S.tab==="ajustes"||(S.tab==="deudas"&&S.tcForm))) return;
+  if(focused && (S.tab==="registrar"||S.tab==="ajustes"||(S.tab==="deudas"&&(S.tcForm||S.hipForm)))) return;
   v.innerHTML = fn();
-  ({registrar:bindRegistrar, ajustes:bindAjustes, inicio:bindInicio, deudas:bindDeudas})[S.tab]?.();
+  ({registrar:bindRegistrar, ajustes:bindAjustes, inicio:bindInicio, deudas:bindDeudas, plan:()=>{ bindGo(); bindAvisosPago(); }})[S.tab]?.();
 }
 
 function vistaBienvenida(){
@@ -524,6 +560,10 @@ function bindBienvenida(){
 function avisos(p){
   const out = [];
   if(!(p.gastosVida||[]).length) out.push(`<div class="notice"><b>Faltan tus gastos de vida.</b> Mientras no los agregues, el plan supone que todo lo que sobra de las cuotas va a deudas, y las fechas salen demasiado optimistas. <button class="ghost" data-go="ajustes">Agregarlos</button></div>`);
+  S.deudas.filter(TC.esHipoteca).forEach(h=>{
+    if(+h.cuotasEnMora>0) out.push(`<div class="notice" style="background:var(--bad-soft);border-color:var(--bad)"><b style="color:var(--bad)">${esc(h.nombre)}: ${h.cuotasEnMora} ${+h.cuotasEnMora===1?"cuota":"cuotas"} en mora.</b> Paga ${+h.pagoPendiente?$(h.pagoPendiente):"lo pendiente"} lo antes posible para que no te reporten en centrales de riesgo. <button class="ghost" data-pagarprox="abono:${h.id}">Registrar pago</button></div>`);
+    if(!+h.diaPago) out.push(`<div class="notice"><b>Falta el día de pago de «${esc(h.nombre)}».</b> Escríbelo para avisarte cada mes. <button class="ghost" data-hipir="${h.id}">Completar</button></div>`);
+  });
   const sim = simular(p, deudasPlan(), S.ahorros);
   if(sim.deficit) out.push(`<div class="notice"><b>Tus gastos superan tus ingresos.</b> Con las cuotas y gastos actuales te falta dinero algún mes. Revisa gastos de vida o cuotas en Ajustes.</div>`);
   return out.join("");
@@ -534,7 +574,8 @@ function vistaInicio(){
   const ing = ingresoMensual(p), vida = gastosVidaMes(p);
   const cuotas = deudasPlan().filter(d=>+d.saldo>0).reduce((s,d)=>s+mensual(d),0);
   const ahorros = S.ahorros.filter(ahorroActivo).reduce((s,a)=>s+mensual(a),0);
-  const libreMes = ing - vida - cuotas - ahorros;
+  const hipMes = S.deudas.filter(TC.esHipoteca).reduce((s,h)=>s+TC.cuotaHipPesos(h),0);
+  const libreMes = ing - vida - cuotas - hipMes - ahorros;
   const deudaTotal = deudasPlan().reduce((s,d)=>s+(+d.saldo||0),0);
   const steps = [0,1,2,3].map(i=>`<div class="step ${i<f.n?"done":i===f.n?"now":""}"></div>`).join("");
   let faseDetalle = "";
@@ -575,6 +616,7 @@ function vistaInicio(){
     <div class="list">
       <div class="item"><div class="grow">Ingresos del mes</div><span class="amt in">${$(ing)}</span></div>
       <div class="item"><div class="grow">Gastos de vida</div><span class="amt">−${$(vida)}</span></div>
+      ${hipMes?`<div class="item"><div class="grow">Cuota del apartamento</div><span class="amt">−${$(hipMes)}</span></div>`:""}
       <div class="item"><div class="grow">Cuotas de deudas</div><span class="amt">−${$(cuotas)}</span></div>
       <div class="item"><div class="grow">Ahorros fijos</div><span class="amt">−${$(ahorros)}</span></div>
       <div class="item"><div class="grow"><b>Queda para tu meta</b></div><span class="amt" style="color:${libreMes<0?"var(--bad)":"var(--accent)"}">${$(libreMes)}</span></div>
@@ -601,6 +643,7 @@ function vistaInicio(){
 function bindInicio(){ bindGo(); bindMovs(); bindAvisosPago(); }
 function bindAvisosPago(){
   document.querySelectorAll("[data-pagarprox]").forEach(b=>b.onclick=()=>{ const [tipo,id]=b.dataset.pagarprox.split(":"); irAPagar(tipo,id); });
+  document.querySelectorAll("[data-hipir]").forEach(b=>b.onclick=()=>{ S.tab="deudas"; S.hipForm={modo:"datos", id:b.dataset.hipir}; markTab(); render(); document.getElementById("hip-"+b.dataset.hipir)?.scrollIntoView({block:"start"}); });
   document.querySelectorAll("[data-tcir]").forEach(b=>b.onclick=()=>{ S.tab="deudas"; S.tcForm={modo:"tarjeta", tid:b.dataset.tcir}; markTab(); render(); document.getElementById("tc-"+b.dataset.tcir)?.scrollIntoView({block:"start"}); });
 }
 function bindGo(){ document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{ S.tab=b.dataset.go; markTab(); render(); scrollTo(0,0); }); }
@@ -622,6 +665,7 @@ function bindMovs(){
 }
 async function aplicar(x, signo=1){
   const m = (+x.monto||0)*signo;
+  if(x.tipo==="abono" && x.antes){ const d=S.deudas.find(d=>d.id===x.refId); const st = signo>0 ? x.despues : x.antes; if(d && st) await Store.set("deudas", d.id, sinId(TC.hipSinc({...d, ...st}))); return; }
   if(x.tipo==="abono"){ const d=S.deudas.find(d=>d.id===x.refId); if(d){ const {id,...rest}=d; await Store.set("deudas", id, {...rest, saldo:Math.max(0,(+d.saldo||0)-m)}); } }
   if(x.tipo==="tarjeta"){ const t=S.tarjetas.find(t=>t.id===x.refId); if(t){ await Store.set("tarjetas", t.id, sinId(TC.aplicarDetalle(t, x.detalle, signo))); } }
   if(x.tipo==="ahorro"){ const a=S.ahorros.find(a=>a.id===x.refId); if(a){ const {id,...rest}=a; await Store.set("ahorros", id, {...rest, acumulado:Math.max(0,(+a.acumulado||0)+m)}); } }
@@ -634,7 +678,7 @@ const revertir = x => aplicar(x,-1);
 
 function vistaDeudas(){
   const p = S.perfil; const orden = ordenar(deudasPlan(), p.estrategia); const sim = simular(p,deudasPlan(),S.ahorros);
-  const pagadas = S.deudas.filter(d=>!(+d.saldo>0));
+  const pagadas = S.deudas.filter(d=>!TC.esHipoteca(d) && !(+d.saldo>0));
   const total = deudasPlan().reduce((s,d)=>s+(+d.saldo||0),0), ini = deudasPlan().reduce((s,d)=>s+(+d.saldoInicial||+d.saldo||0),0);
   const pct = ini? 100*(1-total/ini):0;
   return `${avisos(p)}<section class="card">
@@ -653,15 +697,16 @@ function vistaDeudas(){
         </div></div>`;}).join("") || `<div class="empty">No tienes deudas activas. Agrega una en Ajustes.</div>`}
     </div>
   </section>
+  ${vistaHipotecas()}
   ${vistaTarjetas()}
   ${pagadas.length?`<section class="card"><h2>Pagadas</h2><div class="list">${pagadas.map(d=>`<div class="item"><span class="rank ok">✓</span><div class="grow"><p class="name">${esc(d.nombre)}</p></div><span class="pill good">Pagada</span></div>`).join("")}</div></section>`:""}
   ${S.ahorros.length?`<section class="card"><h2>Ahorros fijos</h2><div class="list">${S.ahorros.map(a=>{const pc=+a.meta>0?Math.min(100,100*(+a.acumulado||0)/+a.meta):0; return `<div class="item" style="align-items:flex-start"><div class="grow stack" style="gap:6px"><div class="row"><p class="name">${esc(a.nombre)}</p><span class="amt">${$(a.acumulado)}${+a.meta>0?` <span class="muted small">/ ${$(a.meta)}</span>`:""}</span></div>${+a.meta>0?`<div class="bar good"><i style="width:${pc}%"></i></div>`:""}<p class="small muted">${$(a.cuota)} ${a.frecuencia}${a.notas?" · "+esc(a.notas):""}</p></div></div>`;}).join("")}</div></section>`:""}`;
 }
-function bindDeudas(){ bindGo(); bindTarjetas();
+function bindDeudas(){ bindGo(); bindTarjetas(); bindHipotecas(); bindAvisosPago();
   document.querySelectorAll("[data-vertc]").forEach(b=>b.onclick=()=>document.getElementById("tc-"+b.dataset.vertc)?.scrollIntoView({block:"start",behavior:"smooth"})); document.querySelectorAll("[data-abonar]").forEach(b=>b.onclick=()=>{ S.tab="registrar"; S.regTipo="abono"; S.regRef=b.dataset.abonar; markTab(); render(); scrollTo(0,0); }); }
 
 // ---------- Pagos de los próximos 7 días (spec 002, REQ-I1) ----------
-const pagosProximos = () => TC.pagosDe({deudas:S.deudas, tarjetas:S.tarjetas, ahorros:S.ahorros, movs:S.movs});
+const pagosProximos = () => TC.pagosDe({deudas:S.deudas.map(d=>TC.esHipoteca(d)?TC.hipSinc(d):d), tarjetas:S.tarjetas, ahorros:S.ahorros, movs:S.movs});
 function vistaPagosProximos(){
   const lista = pagosProximos();
   const sinFecha = S.tarjetas.filter(t=>TC.resumen(t).saldo>0.5 && !(+t.diaPago && +t.diaCorte));
@@ -680,6 +725,7 @@ function vistaPagosProximos(){
 }
 function irAPagar(tipo, refId){
   if(tipo==="tarjeta"){ S.tab="deudas"; S.tcForm={modo:"pago", tid:refId}; }
+  else if(TC.esHipoteca(S.deudas.find(d=>d.id===refId))){ S.tab="deudas"; S.hipForm={modo:"pago", id:refId}; markTab(); render(); document.getElementById("hip-"+refId)?.scrollIntoView({block:"start"}); return; }
   else { S.tab="registrar"; S.regTipo=tipo==="ahorro"?"ahorro":"abono"; S.regRef=refId; }
   markTab(); render();
   const el = document.getElementById("tc-"+refId); if(el) el.scrollIntoView({block:"start"}); else scrollTo(0,0);
@@ -849,12 +895,166 @@ function bindTarjetas(){
   });
 }
 
+// ---------- Apartamento: crédito hipotecario (spec 003) ----------
+const hipotecas = () => S.deudas.filter(TC.esHipoteca);
+const ESTADO_HIP = ["saldoUVR","cuotasEnMora","pagoPendiente","cuotaActual"];
+const tomar = (o, ks) => Object.fromEntries(ks.map(k=>[k, o[k]??0]));
+const fMes = d => `${MESC[d.getMonth()]} ${d.getFullYear()}`;
+function recomendacionesHip(h, base){
+  const uvr = TC.uvrEn(h, new Date()), f = fase(S.perfil), out = [];
+  if(+h.cuotasEnMora>0) out.push(`<b>Primero, ponte al día.</b> Tienes ${h.cuotasEnMora} ${+h.cuotasEnMora===1?"cuota":"cuotas"} en mora${+h.pagoPendiente?` (pago pendiente ${$(h.pagoPendiente)})`:""}. La mora cobra ${pct(h.tasaMoraEA)}% E.A. y, si sigue, te reportan en las centrales de riesgo. Esto va antes que cualquier abono extra.`);
+  out.push(`<b>No entra en la bola de nieve.</b> Es tu deuda más grande y la de menor interés: pagas su cuota cumplida cada mes y el dinero extra va a las otras deudas. ${f.n<3?"Cuando termines las deudas y el fondo de emergencia (paso 4), empieza a abonarle.":"Ya estás en el paso 4: es buen momento para abonarle a capital."}`);
+  const esc = [100000, 200000, 500000].map(x=>({x, p:TC.proyeccionHip(h,{extra:x})})).filter(e=>e.p.termina);
+  if(base.termina && esc.length) out.push(`<b>Abonos a capital.</b> Pide siempre "abono a capital con reducción de plazo". ${esc.map((e,i)=>`${i?"con":"Con"} ${$(e.x)} extra al mes terminas ${base.meses-e.p.meses} meses antes y te ahorras unos ${$(base.intereses-e.p.intereses)} en intereses`).join("; ")}.`);
+  out.push(`<b>La prima.</b> Cuando llegues al paso 4, abonar media prima en junio y diciembre a capital acorta el crédito varios años. Prueba el valor en el simulador de abajo.`);
+  if(+h.seguroUVR>0) out.push(`<b>El seguro.</b> Pagas unos ${$((+h.seguroUVR)*uvr)} al mes en seguros. Puedes cotizar tu propia póliza de vida e incendio con otra aseguradora y pedir que la endosen al crédito; si sale más barata, el ahorro es mensual.`);
+  if(h.sistema!=="pesos") out.push(`<b>Es en UVR.</b> La cuota en pesos sube cada año con la inflación (aquí se estima ${pct(h.inflacionUVR)}% al año), y el saldo en pesos baja despacio al principio. Si en algún momento te ofrecen pasarlo a pesos con cuota fija, compara el total a pagar antes de decidir.`);
+  return out;
+}
+function graficaHip(p){
+  const anios = []; p.filas.forEach(r=>{ const y=r.fecha.getFullYear(); let a=anios.find(x=>x.y===y); if(!a){ a={y,cap:0,int:0}; anios.push(a); } a.cap+=r.capital+r.extra; a.int+=r.interes+r.seguros; });
+  if(anios.length<2) return "";
+  const W=340,H=150,L=40,B=22,T=8, max=Math.max(...anios.map(a=>a.cap+a.int)), bw=(W-L-6)/anios.length;
+  const Y=v=>T+(H-T-B)*(1-v/max), short=v=>v>=1e6?(v/1e6).toLocaleString("es-CO",{maximumFractionDigits:1})+" M":Math.round(v/1e3)+" mil";
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cuánto de lo que pagas cada año va a capital y cuánto a intereses y seguros">
+    <line x1="${L}" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--line)"/><text x="${L-4}" y="${Y(max)+8}" text-anchor="end">${short(max)}</text>
+    ${anios.map((a,i)=>{ const x=L+i*bw+1, w=Math.max(1,bw-2); return `<rect x="${x}" y="${Y(a.int)}" width="${w}" height="${Y(0)-Y(a.int)}" fill="var(--bad)" fill-opacity=".75"/><rect x="${x}" y="${Y(a.int+a.cap)}" width="${w}" height="${Y(a.int)-Y(a.int+a.cap)}" fill="var(--good)"/>`; }).join("")}
+    ${anios.map((a,i)=>i%Math.ceil(anios.length/5)===0?`<text x="${L+i*bw+bw/2}" y="${H-6}" text-anchor="middle">${a.y}</text>`:"").join("")}
+  </svg><div class="row small"><span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--good);margin-right:6px"></span>A capital (lo que de verdad baja la deuda)</span><span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--bad);margin-right:6px"></span>Intereses y seguros</span></div>`;
+}
+function tablaHip(p){
+  const anios = []; p.filas.forEach(r=>{ const y=r.fecha.getFullYear(); let a=anios.find(x=>x.y===y); if(!a){ a={y,n:0,cap:0,int:0,seg:0,saldo:0}; anios.push(a); } a.n++; a.cap+=r.capital+r.extra; a.int+=r.interes; a.seg+=r.seguros; a.saldo=r.saldo; });
+  return `<div class="scrollx"><table class="tbl num"><thead><tr><th>Año</th><th class="r">Cuotas</th><th class="r">A capital</th><th class="r">Intereses</th><th class="r">Seguros</th><th class="r">Debes al final</th></tr></thead><tbody>
+    ${anios.map(a=>`<tr><td>${a.y}</td><td class="r">${a.n}</td><td class="r">${$(a.cap)}</td><td class="r">${$(a.int)}</td><td class="r">${$(a.seg)}</td><td class="r">${$(a.saldo)}</td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+function formHip(h){
+  h = h || {nombre:"Apartamento", tasaEA:"", inflacionUVR:5, fechaUVR:hoyISO()};
+  const c = (k,l,extra="") => `<label class="f">${l}<input data-k="${k}" inputmode="decimal" value="${h[k]??""}" ${extra}></label>`;
+  return `<form class="stack erow" data-hipform="datos" data-id="${h.id||""}" novalidate>
+    <div class="grid2">
+      <label class="f">Nombre<input data-k="nombre" value="${esc(h.nombre||"Apartamento")}"></label>
+      <label class="f">Entidad<input data-k="entidad" value="${esc(h.entidad||"")}"></label>
+      ${c("saldoUVR","Saldo en UVR")}${c("valorUVR","Valor de la UVR")}
+      <label class="f">Fecha del extracto<input data-k="fechaUVR" type="date" value="${esc(h.fechaUVR||"")}"></label>
+      ${c("diaPago","Día de pago (1 a 31)")}
+      ${c("tasaEA","Tasa de interés % E.A.")}${c("tasaMoraEA","Tasa de mora % E.A.")}
+      ${c("cuotaUVR","Cuota en UVR (capital + interés)")}${c("seguroUVR","Seguros en UVR")}
+      ${c("otrosUVR","Otros cargos fijos en UVR")}${c("inflacionUVR","Inflación estimada % al año")}
+      ${c("plazoInicial","Plazo inicial (cuotas)")}${c("cuotaActual","Cuota en la que vas")}
+      ${c("cuotasEnMora","Cuotas en mora")}${c("pagoPendiente","Pago pendiente (pesos)")}
+    </div>
+    <p class="small muted">Copia los datos de tu extracto. La inflación estimada sirve para calcular cuánto subirá la UVR.</p>
+    <p class="small hiperr" style="color:var(--bad)" hidden></p>
+    <div class="grid2"><button class="primary" type="submit">Guardar</button><button type="button" data-hipa="cancelar">Cancelar</button></div>
+    ${h.id?`<button type="button" class="ghost danger" data-hipa="quitar" data-id="${h.id}">Quitar crédito</button>`:""}
+  </form>`;
+}
+function vistaHipotecas(){
+  const F = S.hipForm || {};
+  const cards = hipotecas().map(h=>{
+    if(F.id===h.id && F.modo==="datos") return `<div class="card" id="hip-${h.id}"><h2>Editar ${esc(h.nombre)}</h2>${formHip(h)}</div>`;
+    const hoy = new Date(), uvr = TC.uvrEn(h, hoy), base = TC.proyeccionHip(h);
+    const extra = +(S.hipExtra?.[h.id]||0), sim = extra>0 ? TC.proyeccionHip(h,{extra}) : null;
+    const cuotaMes = TC.cuotaHipPesos(h, hoy), saldo = (+h.saldoUVR||0)*uvr, faltan = base.meses;
+    const avance = +h.plazoInicial>0 ? Math.min(100, 100*(+h.cuotaActual||0)/+h.plazoInicial) : 0;
+    const mora = +h.cuotasEnMora>0;
+    const pago = F.id===h.id && F.modo==="pago" ? `<form class="stack erow" data-hipform="pago" data-id="${h.id}" novalidate>
+      <div class="grid2"><label class="f">Valor pagado<input data-k="monto" class="money" inputmode="numeric" value="${$(mora&&+h.pagoPendiente?h.pagoPendiente:cuotaMes)}"></label>
+      <label class="f">Fecha<input data-k="fecha" type="date" value="${hoyISO()}"></label></div>
+      <p class="small muted">${mora?"Si pagas todo lo pendiente, el crédito queda al día. ":""}Lo que pagues de más se toma como abono a capital (reduce el plazo).</p>
+      <p class="small hiperr" style="color:var(--bad)" hidden></p>
+      <div class="grid2"><button class="primary" type="submit">Guardar pago</button><button type="button" data-hipa="cancelar">Cancelar</button></div></form>` : "";
+    return `<div class="card" id="hip-${h.id}" style="box-shadow:none;border:1px solid var(--line)">
+      <div class="row"><h2>${esc(h.nombre)}</h2>${mora?`<span class="pill bad">${h.cuotasEnMora} en mora</span>`:`<span class="pill good">Al día</span>`}</div>
+      ${h.entidad?`<p class="small muted">${esc(h.entidad)} · crédito en UVR · ${pct(h.tasaEA)}% E.A.</p>`:""}
+      ${mora?`<div class="notice" style="background:var(--bad-soft);border-color:var(--bad)"><b style="color:var(--bad)">Crédito en mora.</b> Paga ${+h.pagoPendiente?$(h.pagoPendiente):"lo pendiente"} lo antes posible: si la mora sigue, te reportan en las centrales de riesgo.</div>`:""}
+      <div class="grid2 small">
+        <div><p class="label">Cuota del mes</p><p class="amt">${$(cuotaMes)}</p></div>
+        <div><p class="label">Día de pago</p><p class="amt">${+h.diaPago?`${h.diaPago} de cada mes`:"Falta"}</p></div>
+        <div><p class="label">Debes hoy (aprox.)</p><p class="amt">${$(saldo)}</p></div>
+        <div><p class="label">Terminas</p><p class="amt">${base.termina?fMes(base.fin):"Revisa la cuota"}</p></div>
+      </div>
+      ${+h.plazoInicial?`<div><div class="row"><span class="label">Vas en la cuota ${h.cuotaActual} de ${h.plazoInicial}</span><span class="small num">${avance.toFixed(0)} %</span></div><div class="bar good"><i style="width:${avance}%"></i></div></div>`:""}
+      <p class="small muted">De la cuota de este mes, unos ${$(base.filas[0]?.capital||0)} bajan la deuda; ${$(base.filas[0]?.interes||0)} son intereses y ${$(base.filas[0]?.seguros||0)} seguros y cargos.</p>
+      ${pago}
+      <div class="chips"><button data-hipa="pagar" data-id="${h.id}">Registrar pago</button><button class="ghost" data-hipa="editar" data-id="${h.id}">Editar datos</button></div>
+      <details ${S.hipAbierto?.[h.id]?"open":""} data-hipdet="${h.id}"><summary><b>Proyección y recomendaciones</b></summary>
+        <div class="stack" style="margin-top:10px">
+          <div class="grid2 small">
+            <div><p class="label">Cuotas que faltan</p><p class="amt">${faltan} (${(faltan/12).toLocaleString("es-CO",{maximumFractionDigits:1})} años)</p></div>
+            <div><p class="label">Pagarás en total</p><p class="amt">${$(base.total)}</p></div>
+            <div><p class="label">De eso, a capital</p><p class="amt" style="color:var(--good)">${$(base.capital)}</p></div>
+            <div><p class="label">Intereses y seguros</p><p class="amt" style="color:var(--bad)">${$(base.intereses+base.seguros)}</p></div>
+          </div>
+          ${graficaHip(sim||base)}
+          <label class="f">¿Y si abonas extra a capital cada mes?<input data-hipextra="${h.id}" class="money" inputmode="numeric" placeholder="$ 0" value="${extra?$(extra):""}"></label>
+          ${sim?`<div class="notice info"><b>Con ${$(extra)} extra al mes</b> terminas en ${fMes(sim.fin)}: ${base.meses-sim.meses} meses antes, y pagas ${$(base.intereses-sim.intereses)} menos en intereses.</div>`:""}
+          <h3 style="margin:6px 0 0">Recomendaciones</h3>
+          <ol class="small" style="margin:0;padding-left:18px;display:grid;gap:8px">${recomendacionesHip(h, base).map(r=>`<li>${r}</li>`).join("")}</ol>
+          <details><summary>Tabla año por año${sim?" (con el abono extra)":""}</summary>${tablaHip(sim||base)}</details>
+          <p class="small muted">Cálculo aproximado con la cuota fija en UVR del extracto, ${pct(h.tasaEA)}% E.A. e inflación de ${pct(h.inflacionUVR)}% al año. El banco puede variar un poco por seguros y redondeos.</p>
+        </div>
+      </details>
+    </div>`;
+  }).join("");
+  const nuevo = F.modo==="datos" && !F.id ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><h2>Nuevo crédito hipotecario</h2>${formHip()}</div>` : "";
+  if(!cards && !nuevo) return `<section class="card"><h2>Apartamento</h2><p class="small muted">¿Tienes crédito de vivienda? Agrégalo aparte: su cuota se paga cada mes, pero no entra en la bola de nieve.</p><button data-hipa="nuevo">Agregar crédito hipotecario</button></section>`;
+  return `<section class="card" id="apartamento"><div class="row"><h2>Apartamento</h2><span class="pill">Aparte de la bola de nieve</span></div>
+    <p class="small muted">Su cuota se paga cumplida cada mes y ya está descontada en tu plan. El dinero extra va primero a las otras deudas.</p>${cards}${nuevo}</section>`;
+}
+function bindHipotecas(){
+  const H = id => S.deudas.find(d=>d.id===id);
+  const guardar = h => Store.set("deudas", h.id, sinId(TC.hipSinc(h)));
+  const abrir = f => { S.hipForm=f; render(); document.querySelector("[data-hipform]")?.closest(".card")?.scrollIntoView({block:"start"}); };
+  document.querySelectorAll("[data-hipa]").forEach(b=>b.onclick=async()=>{
+    const a=b.dataset.hipa, id=b.dataset.id;
+    if(a==="cancelar"){ S.hipForm=null; document.activeElement?.blur(); render(); return; }
+    if(a==="nuevo") return abrir({modo:"datos"});
+    if(a==="editar") return abrir({modo:"datos", id});
+    if(a==="pagar") return abrir({modo:"pago", id});
+    if(a==="quitar"){ if(b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Toca otra vez para quitar"; return; } S.hipForm=null; await Store.del("deudas", id); toast("Crédito quitado"); }
+  });
+  document.querySelectorAll("[data-hipdet]").forEach(d=>d.addEventListener("toggle",()=>{ S.hipAbierto={...(S.hipAbierto||{}), [d.dataset.hipdet]:d.open}; }));
+  document.querySelectorAll("[data-hipextra]").forEach(i=>i.addEventListener("change",()=>{ const n=num(i.value); S.hipExtra={...(S.hipExtra||{}), [i.dataset.hipextra]:n}; S.hipAbierto={...(S.hipAbierto||{}), [i.dataset.hipextra]:true}; document.activeElement?.blur(); render(); document.getElementById("hip-"+i.dataset.hipextra)?.querySelector(".notice.info")?.scrollIntoView({block:"center"}); }));
+  document.querySelectorAll("form[data-hipform]").forEach(form=>{
+    const v = k => form.querySelector(`[data-k="${k}"]`);
+    const err = t => { const e=form.querySelector(".hiperr"); e.textContent=t; e.hidden=false; };
+    const m = v("monto"); if(m) m.addEventListener("blur", ()=>{ const n=num(m.value); m.value=n?$(n):""; });
+    form.addEventListener("submit", async e=>{
+      e.preventDefault(); const btn=form.querySelector("button[type=submit]");
+      const dec = k => leerTasa(v(k).value);
+      try{
+        if(form.dataset.hipform==="datos"){
+          const prev = H(form.dataset.id) || {};
+          const h = {...prev, id:prev.id||uid(), tipo:"hipoteca", sistema:"uvr", nombre:v("nombre").value.trim()||"Apartamento", entidad:v("entidad").value.trim(),
+            saldoUVR:dec("saldoUVR"), valorUVR:dec("valorUVR"), fechaUVR:v("fechaUVR").value||hoyISO(), tasaEA:dec("tasaEA"), tasaMoraEA:dec("tasaMoraEA"),
+            cuotaUVR:dec("cuotaUVR"), seguroUVR:dec("seguroUVR"), otrosUVR:dec("otrosUVR"), inflacionUVR:dec("inflacionUVR"),
+            plazoInicial:parseInt(v("plazoInicial").value,10)||0, cuotaActual:parseInt(v("cuotaActual").value,10)||0, cuotasEnMora:parseInt(v("cuotasEnMora").value,10)||0,
+            pagoPendiente:num(v("pagoPendiente").value), diaPago:(n=>n>=1&&n<=31?n:null)(parseInt(v("diaPago").value,10))};
+          if(!(h.saldoUVR>0 && h.valorUVR>0 && h.cuotaUVR>0)) return err("Faltan el saldo en UVR, el valor de la UVR o la cuota en UVR.");
+          if(h.cuotaUVR <= h.saldoUVR*TC.tasaMesEA(h.tasaEA)) return err("Con esa cuota el crédito no baja nunca: revisa la cuota y la tasa.");
+          btn.disabled=true; await guardar(h); S.hipForm=null; toast("Crédito guardado");
+        } else {
+          const h = H(form.dataset.id), monto = num(v("monto").value), fecha = v("fecha").value||hoyISO();
+          if(!(monto>0)) return err("Escribe el valor que pagaste.");
+          const nuevo = TC.pagarHip(h, monto, TC.deISO(fecha));
+          const mov = {tipo:"abono", monto, fecha, categoria:h.nombre, refId:h.id, nota:nuevo.abonoUVR>0.5?"Incluye abono a capital":"", antes:tomar(h,ESTADO_HIP), despues:tomar(nuevo,ESTADO_HIP), creado:Date.now()};
+          btn.disabled=true; await Store.set("movimientos", uid(), mov); await aplicar(mov);
+          S.hipForm=null; toast(+h.cuotasEnMora>0 && !nuevo.cuotasEnMora ? "¡Crédito al día!" : "Pago guardado");
+        }
+        document.activeElement?.blur(); render();
+      }catch(x){ console.warn(x); err("No se pudo guardar. Inténtalo de nuevo."); btn.disabled=false; }
+    });
+  });
+}
+
 const GASTOS_FIJOS = ["Pensión del colegio", "Matrícula del colegio", "Útiles escolares", "Imprevisto", "Otro"]; // REQ-B1
 const INGRESOS_EXTRA = ["Pago de prima", "Pago de subsidio", "Ingreso extra"]; // REQ-B1
 function vistaRegistrar(){
   const p = S.perfil; const t = S.regTipo;
   const cats = [...new Set((p.gastosVida||[]).map(g=>g.nombre).concat(GASTOS_FIJOS))];
-  const deudasVivas = S.deudas.filter(d=>+d.saldo>0);
+  const deudasVivas = S.deudas.filter(d=>!TC.esHipoteca(d) && +d.saldo>0);
   const f = fase(p);
   let extra = "";
   if(t==="gasto") extra = `<label class="f">Categoría<select id="rCat">${cats.map(c=>`<option>${esc(c)}</option>`).join("")}</select></label>`;
@@ -980,7 +1180,7 @@ function vistaAjustes(){
       <label class="f">Al mes<input data-k="monto" inputmode="numeric" value="${g.monto||""}"></label>
       <button type="button" class="ghost danger full" data-quitar>Quitar</button></div>`).join("");
   const freq = v => ["quincenal","mensual","ninguna"].map(f=>`<option value="${f}" ${v===f?"selected":""}>${f==="ninguna"?"sin cuota fija":f}</option>`).join("");
-  const de = S.deudas.map(d=>`<div class="erow" data-row="deuda" data-id="${d.id}">
+  const de = S.deudas.filter(d=>!TC.esHipoteca(d)).map(d=>`<div class="erow" data-row="deuda" data-id="${d.id}">
       <label class="f full">Deuda<input data-k="nombre" value="${esc(d.nombre)}"></label>
       <label class="f">Debes hoy<input data-k="saldo" inputmode="numeric" value="${d.saldo??""}"></label>
       <label class="f">Cuota mínima<input data-k="cuota" inputmode="numeric" value="${d.cuota||""}"></label>
