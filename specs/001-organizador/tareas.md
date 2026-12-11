@@ -22,11 +22,11 @@ Reglas (P1, P6):
 
 ## Fase 1 · Sincronización con Cloudflare (REQ-G)
 
-- [ ] **T-11 🧑 Token de Cloudflare** — guía `docs/01-token-cloudflare.md`, paso a paso con capturas de los nombres de los botones: token personalizado con Cloudflare Pages Edit, D1 Edit, Access: Apps and Policies Edit, Access: Organizations… Read y Account Settings Read. El dueño lo pega en el formulario seguro del entorno de Claude Code (nunca en el chat). (P2)
+- [x] **T-11 🧑 Token de Cloudflare** — guía `docs/01-token-cloudflare.md`, paso a paso con capturas de los nombres de los botones: token personalizado con Cloudflare Pages Edit, D1 Edit, Access: Apps and Policies Edit, Access: Organizations… Read y Account Settings Read. El dueño lo pega en el formulario seguro del entorno de Claude Code (nunca en el chat). (P2)
   *Hecho cuando:* Claude Code lista las cuentas de Cloudflare con el token.
-- [ ] **T-12 API y base D1** — `functions/api/[[ruta]].js`, `wrangler.toml`, crear la base y la tabla (diseño §6), verificación del JWT de Access y pruebas con peticiones sin JWT, con JWT de otro correo y válidas. (REQ-G1, G2)
-- [ ] **T-13 Modo nube en la página** — `Store` modo `nube` con copia local y reintentos; indicador "Sincronizado / Sin conexión / Cambios pendientes". (REQ-G1, G3)
-- [ ] **T-14 🧑 Proteger con Access** — aplicación de Access para el dominio `*.pages.dev` del proyecto con la política del correo del dueño (Claude Code la crea con el token si tiene el permiso; si no, guía para el dueño). (REQ-G2)
+- [x] **T-12 API y base D1** — `functions/api/[[ruta]].js`, `wrangler.toml`, crear la base y la tabla (diseño §6), verificación del JWT de Access y pruebas con peticiones sin JWT, con JWT de otro correo y válidas. (REQ-G1, G2)
+- [x] **T-13 Modo nube en la página** — `Store` modo `nube` con copia local y reintentos; indicador "Sincronizado / Sin conexión / Cambios pendientes". (REQ-G1, G3)
+- [ ] **T-14 🧑 Proteger con Access** — el dueño activa Zero Trust (guía `docs/02-activar-access.md`) y confirma el correo permitido; Claude Code crea la aplicación de Access para `bola-de-nieve.pages.dev` y `*.bola-de-nieve.pages.dev` con la política de ese correo y pone `EQUIPO`, `AUD` y `CORREO_DUENO` en el proyecto. (REQ-G2)
   *Hecho cuando:* abrir la página en una ventana privada pide el código del correo.
-- [ ] **T-15 Despliegue y migración** — desplegar con `wrangler pages deploy`, cargar la copia de seguridad del dueño (REQ-G4) y actualizar README y diseño.
+- [ ] **T-15 Despliegue y migración** — primer despliegue hecho (2026-12-11, `herramientas/desplegar.sh`); falta que el dueño cargue su copia de seguridad (REQ-G4) y actualizar README y diseño.
   *Hecho cuando:* el dueño anota un gasto en el celular y lo ve en el computador sin hacer nada más.

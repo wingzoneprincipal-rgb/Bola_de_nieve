@@ -1,0 +1,10 @@
+# Configuración de Cloudflare Pages (spec 001, diseño §6).
+name = "bola-de-nieve"
+compatibility_date = "2024-11-01"
+pages_build_output_dir = "dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bola-de-nieve"
+database_id = "6859ac2e-d885-4a66-add2-90eff32044fd"
+migrations_dir = "migraciones"

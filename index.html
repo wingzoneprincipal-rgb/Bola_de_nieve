@@ -183,27 +183,106 @@ const Store = {
     return next;
   },
   async set(col, id, data){
+    if(this.cf){ localSet(col,id,data); Nube.encolar(col,id,data); return; }
     if(this.db){ return this.write(col+"/"+id, ()=>this.db.collection(col).doc(id).set(data)); }
     localSet(col,id,data);
   },
   async del(col, id){
+    if(this.cf){ localSet(col,id,null); Nube.encolar(col,id,null); return; }
     if(this.db){ return this.write(col+"/"+id, ()=>this.db.collection(col).doc(id).delete()); }
     localSet(col,id,null);
   }
 };
 function localLoad(){ try{ return JSON.parse(localStorage.getItem(LS_KEY)||"null"); }catch{ return null; } }
 function localSave(){ try{ localStorage.setItem(LS_KEY, JSON.stringify({perfil:S.perfil,deudas:S.deudas,ahorros:S.ahorros,movs:S.movs})); }catch{} }
-function localSet(col,id,data){
-  if(col==="ajustes"){ S.perfil = data; }
-  else { const key = col==="movimientos"?"movs":col; const arr=S[key].filter(x=>x.id!==id); if(data) arr.push({...data,id}); S[key]=arr; }
-  localSave(); render();
+function aplicarDoc(col,id,data){
+  if(col==="ajustes"){ if(id==="perfil") S.perfil = data ? {...DEFAULT_PERFIL, ...data} : null; return; }
+  const key = col==="movimientos"?"movs":col; if(!S[key]) return;
+  const arr=S[key].filter(x=>x.id!==id); if(data) arr.push({...data,id});
+  if(key==="movs") arr.sort((a,b)=>(b.fecha||"").localeCompare(a.fecha||"") || (b.creado||0)-(a.creado||0));
+  S[key]=arr;
+}
+function localSet(col,id,data){ aplicarDoc(col,id,data); localSave(); render(); }
+
+// ---------- sincronización con Cloudflare (spec 001, REQ-G) ----------
+const Nube = {
+  pend:[], desde:0, enviando:false,
+  cargar(){ try{ this.pend = JSON.parse(localStorage.getItem(LS_KEY+"-pend")||"[]"); }catch{ this.pend=[]; } },
+  guardar(){ try{ localStorage.setItem(LS_KEY+"-pend", JSON.stringify(this.pend)); }catch{} },
+  encolar(col,id,data){ this.pend = this.pend.filter(p=>!(p.col===col&&p.id===id)); this.pend.push({col,id,data}); this.guardar(); this.enviar(); },
+  async enviar(){
+    if(this.enviando) return; this.enviando = true;
+    try{
+      while(this.pend.length){
+        const p = this.pend[0];
+        const r = await fetch(`api/doc/${p.col}/${encodeURIComponent(p.id)}`, p.data
+          ? {method:"PUT", headers:{"content-type":"application/json"}, body:JSON.stringify(sinId(p.data)), credentials:"same-origin"}
+          : {method:"DELETE", credentials:"same-origin"});
+        if(r.status===403 || r.redirected){ setSync("Vuelve a iniciar sesión","bad"); return; }
+        if(!r.ok && r.status<500){ this.pend.shift(); this.guardar(); continue; } // dato rechazado: no se reintenta
+        if(!r.ok) throw new Error("servidor");
+        if(this.pend[0]===p) this.pend.shift(); this.guardar();
+      }
+      setSync("Sincronizado","good");
+    }catch{ setSync(navigator.onLine===false?"Sin conexión · se sube al volver":"Cambios pendientes","warn"); }
+    finally{ this.enviando = false; }
+  },
+  aplicar(docs){
+    const ocupado = new Set(this.pend.map(p=>p.col+"/"+p.id));
+    docs.forEach(d=>{ if(!ocupado.has(d.col+"/"+d.id)) aplicarDoc(d.col,d.id,d.data); });
+  },
+  async traer(){
+    try{
+      const r = await fetch(`api/todo?desde=${Math.max(0,this.desde-5000)}`, {credentials:"same-origin", cache:"no-store"});
+      if(r.status===403 || r.redirected){ setSync("Vuelve a iniciar sesión","bad"); return; }
+      if(!r.ok) throw 0;
+      const j = await r.json(); this.aplicar(j.docs||[]); this.desde = j.ahora||this.desde;
+      localSave(); render(); if(!this.pend.length) setSync("Sincronizado","good");
+    }catch{ setSync("Sin conexión · se sube al volver","warn"); }
+  }
+};
+async function probarNube(){
+  try{
+    const r = await fetch("api/todo?desde=0", {credentials:"same-origin", cache:"no-store"});
+    if(!r.ok || r.redirected || !(r.headers.get("content-type")||"").includes("json")) return null;
+    return await r.json();
+  }catch{ return null; }
+}
+function startNube(primera){
+  try{ localStorage.setItem(LS_KEY+"-nube","1"); }catch{}
+  S.modo = "cf"; Store.cf = true; Nube.cargar();
+  // Lo del servidor manda; encima, lo que este dispositivo no ha podido subir.
+  S.perfil=null; S.deudas=[]; S.ahorros=[]; S.movs=[];
+  (primera.docs||[]).forEach(d=>aplicarDoc(d.col,d.id,d.data));
+  Nube.pend.forEach(p=>aplicarDoc(p.col,p.id,p.data));
+  Nube.desde = primera.ahora||0;
+  Object.keys(S.loaded).forEach(k=>S.loaded[k]=true);
+  localSave(); setSync(Nube.pend.length?"Cambios pendientes":"Sincronizado", Nube.pend.length?"warn":"good"); render();
+  Nube.enviar();
+  const tick = () => { if(document.visibilityState==="visible") Nube.enviar().then(()=>Nube.traer()); };
+  setInterval(tick, 30000);
+  document.addEventListener("visibilitychange", tick);
+  window.addEventListener("online", tick);
+}
+function startSinRed(){ // es la página de la nube pero no hay conexión: trabajar con la copia local
+  S.modo = "cf"; Store.cf = true; Nube.cargar();
+  const d = localLoad(); if(d){ S.perfil=d.perfil; S.deudas=d.deudas||[]; S.ahorros=d.ahorros||[]; S.movs=d.movs||[]; }
+  Object.keys(S.loaded).forEach(k=>S.loaded[k]=true);
+  setSync("Sin conexión · se sube al volver","warn"); render();
+  const reintentar = async () => { const p = await probarNube(); if(p){ window.removeEventListener("online", reintentar); location.reload(); } };
+  window.addEventListener("online", reintentar); setInterval(reintentar, 30000);
 }
 
 async function boot(){
   bindTabs();
   let db = null;
   try { db = window.claude && window.claude.use ? await window.claude.use("db") : null; } catch { db = null; }
-  if(!db){ startLocal(); return; }
+  if(!db){
+    const primera = await probarNube();
+    if(primera) { startNube(primera); return; }
+    if(esPaginaNube() && localLoad()) { startSinRed(); return; }
+    startLocal(); return;
+  }
   Store.db = db; S.modo = "nube";
   const timer = setTimeout(()=>{ if(!allLoaded()){ setSync("Sin conexión con tus datos","warn"); render(); } }, 10000);
   const onErr = e => { clearTimeout(timer); setSync("No se pudieron leer los datos","bad"); console.warn(e); };
@@ -213,6 +292,7 @@ async function boot(){
   db.collection("movimientos").orderBy("fecha","desc").limit(600).onSnapshot(q=>{ S.movs = q.docs.map(d=>({...d.data(), id:d.id})); S.loaded.movs=true; done(q.metadata); }, onErr);
   function done(meta){ if(allLoaded() && meta && !meta.fromCache){ clearTimeout(timer); setSync("Guardado en tu cuenta","good"); } render(); }
 }
+const esPaginaNube = () => /\.pages\.dev$/.test(location.hostname) || (()=>{ try{ return localStorage.getItem(LS_KEY+"-nube")==="1"; }catch{ return false; } })();
 const allLoaded = () => Object.values(S.loaded).every(Boolean);
 function startLocal(){
   S.modo = "local";

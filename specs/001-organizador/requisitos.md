@@ -1,6 +1,6 @@
 # Spec 001 · Organizador de finanzas "Mi Bola de Nieve" — Requisitos
 
-**Estado:** REQ-A a REQ-F implementados (2026-11-27). REQ-G (sincronización) propuesto, pendiente del token de Cloudflare.
+**Estado:** REQ-A a REQ-F implementados (2026-11-27). REQ-G implementado y publicado (2026-12-11); bloqueado hasta activar Cloudflare Access (T-14).
 
 ## 1. Contexto y objetivo
 

@@ -3,7 +3,7 @@
 ## 1. Arquitectura
 - **Hoy:** un solo archivo `index.html` (HTML + CSS + JS sin librerías) publicado con GitHub Pages en `https://wingzoneprincipal-rgb.github.io/bola_de_nieve/`. `.nojekyll` evita que GitHub lo procese.
 - **Copia dentro de Claude:** el mismo código como artefacto, guardando en su base privada (`claude.use("db")`, reglas: solo el dueño lee y escribe).
-- **Propuesta (REQ-G):** Cloudflare Pages sirve el mismo `index.html` y la carpeta `functions/` (Pages Functions) expone una API sobre una base D1. Cloudflare Access protege todo el dominio con código por correo.
+- **Cloudflare (REQ-G):** `https://bola-de-nieve.pages.dev`. Un solo programa (`_worker.js`, modo avanzado de Pages) sirve `index.html` y la API sobre la base D1 `bola-de-nieve`. Cloudflare Access protege todo el dominio con código por correo.
 
 ## 2. Estructura del repositorio
 ```
@@ -12,8 +12,12 @@ index.html          la app completa
 README.md
 .claude/agents/     ayudantes explorador y programador
 specs/              esta spec
-functions/api/      (REQ-G) API de sincronización
-wrangler.toml       (REQ-G) nombre del proyecto y enlace a D1
+functions/api/      API de sincronización (REQ-G)
+migraciones/        tabla de D1
+herramientas/       construir.mjs (arma dist/_worker.js) y desplegar.sh
+pruebas/            pruebas de la API (npm test)
+wrangler.toml       proyecto y enlace a D1
+dist/               generado al desplegar, no se sube a git
 ```
 
 ## 3. Modelo de datos
@@ -51,7 +55,9 @@ Interfaz única para la vista: `set(col,id,data)` y `del(col,id)`; una escritura
   - Solo colecciones `ajustes`, `deudas`, `ahorros`, `movimientos`; tamaño máximo 64 KB por documento.
 - **Seguridad:** Access con política "correo del dueño". Además, cada petición verifica el JWT `Cf-Access-Jwt-Assertion` (firma con las llaves del equipo, `aud` del proyecto y correo permitido en la variable `CORREO_DUENO`). Sin JWT válido → 403.
 - **Cliente:** modo `nube` del `Store`: lee todo al abrir, consulta cambios al volver a la página y cada 30 s, escribe al instante y guarda una copia en `localStorage` para trabajar sin conexión; reintenta lo pendiente al reconectar (REQ-G3). Gana la última escritura.
-- **Despliegue:** Claude Code usa `wrangler` con el token guardado en el entorno (nunca en el chat ni en el repositorio).
+- **Despliegue:** `herramientas/desplegar.sh`: pruebas → `construir.mjs` mete el HTML y la API en `dist/_worker.js` → esbuild lo junta en un archivo → se sube con la API de Pages (`manifest={}`, sin archivos sueltos). *Cambio del 2026-12-11:* `wrangler pages deploy` falla desde el entorno de Claude Code porque la subida de archivos usa un token temporal que el proxy reemplaza; con todo en `_worker.js` no hay archivos que subir.
+- **Configuración en Cloudflare:** base `bola-de-nieve` (id en `wrangler.toml`) enlazada como `DB` en producción. Variables `EQUIPO`, `AUD` y `CORREO_DUENO` pendientes de T-14: mientras falten, la API responde 403 y la página trabaja solo en el navegador.
+- **Rutas:** `/` página, `/api/…` API, cualquier otra ruta redirige a `/`. Cabeceras `noindex`, `nosniff` y `same-origin` en todo.
 
 ## 7. Interfaz
 Pestañas: Inicio, Deudas, Registrar (+), Plan, Ajustes. Tipografías Bricolage Grotesque e Inter; colores como variables con versión oscura.
