@@ -942,7 +942,7 @@ function formHip(h){
       ${c("cuotaUVR","Cuota en UVR (capital + interés)")}${c("seguroUVR","Seguros en UVR")}
       ${c("otrosUVR","Otros cargos fijos en UVR")}${c("inflacionUVR","Inflación estimada % al año")}
       ${c("plazoInicial","Plazo inicial (cuotas)")}${c("cuotaActual","Cuota en la que vas")}
-      ${c("cuotasEnMora","Cuotas en mora")}${c("pagoPendiente","Pago pendiente (pesos)")}
+      ${c("cuotasEnMora","Cuotas en mora")}<label class="f">Pago pendiente (pesos)<input data-k="pagoPendiente" class="money" inputmode="numeric" value="${+h.pagoPendiente?$(h.pagoPendiente):""}"></label>
     </div>
     <p class="small muted">Copia los datos de tu extracto. La inflación estimada sirve para calcular cuánto subirá la UVR.</p>
     <p class="small hiperr" style="color:var(--bad)" hidden></p>
@@ -1033,6 +1033,7 @@ function bindHipotecas(){
             plazoInicial:parseInt(v("plazoInicial").value,10)||0, cuotaActual:parseInt(v("cuotaActual").value,10)||0, cuotasEnMora:parseInt(v("cuotasEnMora").value,10)||0,
             pagoPendiente:num(v("pagoPendiente").value), diaPago:(n=>n>=1&&n<=31?n:null)(parseInt(v("diaPago").value,10))};
           if(!(h.saldoUVR>0 && h.valorUVR>0 && h.cuotaUVR>0)) return err("Faltan el saldo en UVR, el valor de la UVR o la cuota en UVR.");
+          if(h.pagoPendiente > h.saldoUVR*h.valorUVR) return err("El pago pendiente es mayor que toda la deuda: revisa ese valor.");
           if(h.cuotaUVR <= h.saldoUVR*TC.tasaMesEA(h.tasaEA)) return err("Con esa cuota el crédito no baja nunca: revisa la cuota y la tasa.");
           btn.disabled=true; await guardar(h); S.hipForm=null; toast("Crédito guardado");
         } else {

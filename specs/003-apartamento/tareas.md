@@ -6,3 +6,6 @@
 - [x] **T-33 Cargar el crédito del dueño** — desde su extracto, directo en su base de datos (no en el repositorio).
 - [ ] 🧑 **T-34 Datos que faltan** — día de pago del crédito; confirmar la tasa y la cuota en UVR del extracto.
 - [ ] 🧑 **T-35 Decidir** si el apartamento se queda fuera de la bola de nieve (recomendado) o entra.
+
+## Correcciones
+- [x] **C-04 Pago pendiente multiplicado por 100 al editar** (2026-12-11) — el formulario mostraba el valor con centavos y punto ("1234.56") y al guardar el punto se leía como separador de miles. Ahora se muestra en pesos redondos con formato ($ 1.235) y se rechaza un pago pendiente mayor que toda la deuda. (REQ-J1)
