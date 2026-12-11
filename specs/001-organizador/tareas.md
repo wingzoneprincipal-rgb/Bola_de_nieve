@@ -35,3 +35,4 @@ Reglas (P1, P6):
 
 - [x] **C-01 Agregar deuda en Ajustes no se guardaba** (2026-12-11) — al guardar, el perfil redibujaba la pantalla antes de leer las filas nuevas de deudas y ahorros, que se perdían (en todos los modos). Ahora se lee todo el formulario antes de guardar. (REQ-A3, A4, G1)
   *Prueba:* `pruebas/navegador/agregar-deuda.cjs` (local y nube).
+- [x] **C-02 Ingresos de prima y subsidio** (2026-12-11) — el tipo de ingreso ahora ofrece "Pago de prima" y "Pago de subsidio" además de "Ingreso extra". (REQ-B1)

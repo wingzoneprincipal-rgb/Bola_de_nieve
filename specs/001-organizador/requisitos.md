@@ -52,6 +52,7 @@ Formato: *CUANDO … ENTONCES el sistema DEBE …*
 - CUANDO se registra un abono, ENTONCES el saldo de la deuda DEBE bajar en ese monto (nunca por debajo de 0).
 - CUANDO un abono deja la deuda en 0, ENTONCES DEBE avisar que quedó pagada y que su cuota pasa a la siguiente.
 - CUANDO se registra un ahorro, ENTONCES el saldo correspondiente DEBE subir.
+- El tipo de ingreso DEBE ofrecer los ingresos fijos del perfil más "Pago de prima", "Pago de subsidio" e "Ingreso extra". CUANDO se guarda uno de estos tres, ENTONCES DEBE recordar que es dinero extra para la meta (la deuda objetivo, si está en el paso de deudas). (Pedido del dueño, 2026-12-11.)
 
 **REQ-B2 · Borrar**
 - Borrar pide confirmación con un segundo toque y DEBE revertir el efecto del movimiento sobre saldos.

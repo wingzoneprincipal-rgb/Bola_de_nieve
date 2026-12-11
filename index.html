@@ -849,6 +849,7 @@ function bindTarjetas(){
   });
 }
 
+const INGRESOS_EXTRA = ["Pago de prima", "Pago de subsidio", "Ingreso extra"]; // REQ-B1
 function vistaRegistrar(){
   const p = S.perfil; const t = S.regTipo;
   const cats = (p.gastosVida||[]).map(g=>g.nombre).concat(["Imprevisto","Otro"]);
@@ -856,7 +857,7 @@ function vistaRegistrar(){
   const f = fase(p);
   let extra = "";
   if(t==="gasto") extra = `<label class="f">Categoría<select id="rCat">${cats.map(c=>`<option>${esc(c)}</option>`).join("")}</select></label>`;
-  if(t==="ingreso") extra = `<label class="f">Tipo de ingreso<select id="rCat">${(p.ingresos||[]).map(i=>`<option>${esc(i.nombre)}</option>`).join("")}<option>Ingreso extra</option></select></label>`;
+  if(t==="ingreso") extra = `<label class="f">Tipo de ingreso<select id="rCat">${(p.ingresos||[]).map(i=>`<option>${esc(i.nombre)}</option>`).join("")}${INGRESOS_EXTRA.map(x=>`<option>${x}</option>`).join("")}</select></label>`;
   if(t==="abono") extra = deudasVivas.length?`<label class="f">Deuda<select id="rRef">${deudasVivas.map(d=>`<option value="${d.id}" ${S.regRef===d.id?"selected":""}>${esc(d.nombre)} · debes ${$(d.saldo)}</option>`).join("")}</select></label>`:`<div class="empty small">No hay deudas activas.</div>`;
   if(t==="ahorro") extra = `<label class="f">¿A dónde va?<select id="rRef"><option value="__fondo">Fondo de emergencia (tienes ${$(p.fondo?.saldo)})</option><option value="__inv">Inversión (tienes ${$(p.inversion?.saldo)})</option>${S.ahorros.map(a=>`<option value="${a.id}">${esc(a.nombre)}</option>`).join("")}</select></label>`;
   const sugerido = t==="abono" && f.n===1 ? `<p class="small muted">Recuerda: el extra va a <b>${esc(f.objetivo.nombre)}</b>.</p>` : "";
@@ -900,7 +901,8 @@ function bindRegistrar(){
       await Store.set("movimientos", uid(), mov);
       await aplicar(mov);
       const d = tipo==="abono" ? S.deudas.find(x=>x.id===refId) : null;
-      toast(d && (+d.saldo - monto)<=0 ? `¡${d.nombre} pagada! Su cuota se suma a la siguiente.` : "Guardado");
+      toast(d && (+d.saldo - monto)<=0 ? `¡${d.nombre} pagada! Su cuota se suma a la siguiente.`
+        : tipo==="ingreso" && INGRESOS_EXTRA.includes(categoria) ? `Guardado. Es dinero extra: llévalo a ${fase(S.perfil).n===1?"«"+fase(S.perfil).objetivo.nombre+"»":"tu meta"}.` : "Guardado");
       S.regRef=null; document.activeElement?.blur(); render();
     }catch(x){ err.textContent="No se pudo guardar. Revisa tu conexión e inténtalo de nuevo."; err.hidden=false; btn.disabled=false; }
   });
