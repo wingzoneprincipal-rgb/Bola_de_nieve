@@ -1,6 +1,6 @@
 # Spec 002 · Tarjetas de crédito y alertas — Tareas (propuesta)
 
-Aprobada el 2026-12-11. T-24 espera que el dueño elija el canal de avisos (REQ-I2).
+Aprobada el 2026-12-11. Canal de avisos: opción A (notificación al celular).
 
 ## Fase 1 · Tarjetas
 - [x] **T-20 Cálculo de tarjetas con pruebas** — `tasaMensual`, `cuotaCompra`, `primerPago`, `comoDeuda` con casos: compra antes y después del corte, 0 %, E.A. → M.V., cuotas ya pagadas, abono a capital. (REQ-H1–H3)
@@ -10,8 +10,10 @@ Aprobada el 2026-12-11. T-24 espera que el dueño elija el canal de avisos (REQ-
 
 ## Fase 2 · Alertas
 - [x] **T-23 Pagos de los próximos 7 días en Inicio** (REQ-I1)
-- [ ] **T-24 Avisos fuera de la app** según la opción elegida (REQ-I2, RNF-8, RNF-9)
-  *Hecho cuando:* con un pago de prueba para hoy, el aviso llega a las 7 a. m. al celular o al correo del dueño.
+- [x] **T-24 Avisos al celular** (REQ-I2 opción A, RNF-8, RNF-9) — servidor diario, cifrado verificado, 22 pruebas.
+  *Hecho cuando:* con un pago de prueba para hoy, el aviso llega a las 7 a. m. al celular del dueño. (Falta la prueba del dueño: T-26.)
+- [x] **T-27 Avances** — compra o avance; comisión solo en avances, una vez (REQ-H2).
 
 ## Pendiente del dueño
 - [ ] 🧑 **T-25 Completar su tarjeta** — escribir día de corte y día de pago, y confirmar cuántas cuotas ya pagó de la compra a 3 cuotas.
+- [ ] 🧑 **T-26 Activar los avisos en su celular** — guía `docs/03-activar-avisos.md`; tocar "Enviar aviso de prueba" y confirmar que llegó.

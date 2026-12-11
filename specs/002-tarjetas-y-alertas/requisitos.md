@@ -1,6 +1,6 @@
 # Spec 002 · Tarjetas de crédito y alertas de pago — Requisitos
 
-**Estado:** APROBADA por el dueño el 2026-12-11 (pidió agregar su tarjeta). Épica H y REQ-I1 implementados el 2026-12-11. REQ-I2 espera que el dueño elija el canal.
+**Estado:** APROBADA por el dueño el 2026-12-11 (pidió agregar su tarjeta). Épica H y REQ-I1 implementados el 2026-12-11. REQ-I2: el dueño eligió la opción A (notificación al celular) el 2026-12-11; implementada ese día.
 
 ## 1. Contexto y objetivo
 
@@ -11,12 +11,14 @@ El dueño compra con tarjeta de crédito a varias cuotas y quiere ver cuánto le
 ### Épica H — Tarjetas de crédito
 
 **REQ-H1 · Tarjeta**
-- El dueño DEBE poder registrar tarjetas con: nombre (ej. "Visa Bancolombia"), día de corte (1–31), día de pago (1–31), tasa de interés, cupo total (opcional) y comisión por compra a cuotas (opcional), cobrada una vez por compra (con la primera cuota) o en cada cuota.
+- El dueño DEBE poder registrar tarjetas con: nombre (ej. "Visa Bancolombia"), día de corte (1–31), día de pago (1–31), tasa de interés, cupo total (opcional) y comisión por avance (opcional).
 - La tasa se escribe como **% mensual (M.V.)** o **% efectivo anual (E.A.)**, como la muestra el extracto; la app convierte E.A. a mensual: `(1 + EA)^(1/12) − 1`.
 
 **REQ-H2 · Compras a cuotas**
 - En cada tarjeta, el dueño DEBE poder agregar compras con: descripción, valor, fecha de compra (opcional: sin fecha se toma como ya facturada), número de cuotas (1–48) y la marca "sin intereses" para promociones; si no, usa la tasa de la tarjeta.
-- Las compras a 1 cuota NO cobran interés ni comisión.
+- Cada movimiento es **compra** o **avance** (efectivo).
+- Las compras NO cobran comisión; las compras a 1 cuota tampoco cobran interés.
+- Los avances SIEMPRE cobran interés (aunque sean a 1 cuota) y la comisión de la tarjeta **una vez por avance**, con su primera cuota. (Decisión del dueño, 2026-12-11.)
 - También DEBE poder anotar cuántas cuotas ya pagó, para compras que vienen de antes.
 
 **REQ-H3 · Cálculo de cuotas** (como lo hacen las tarjetas en Colombia)
@@ -43,8 +45,8 @@ El dueño compra con tarjeta de crédito a varias cuotas y quiere ver cuánto le
 - Un pago se marca como hecho al registrar su abono, y desaparece de la lista.
 - Si el día no existe en el mes (ej. 31 en febrero), se toma el último día del mes.
 
-**REQ-I2 · Avisos fuera de la app** — *pendiente de elegir canal con el dueño:*
-- **Opción A · Notificación al celular** (aunque la app esté cerrada): a las 7 a. m. del día de pago y, opcional, 1 día antes. Necesita que el dueño acepte las notificaciones en cada dispositivo; en iPhone, además, agregar la página a la pantalla de inicio.
+**REQ-I2 · Avisos fuera de la app** — *el dueño eligió la opción A.*
+- **Opción A · Notificación al celular** (aunque la app esté cerrada): a las 7 a. m. del día de pago y 1 día antes. ✅ Elegida. Necesita que el dueño acepte las notificaciones en cada dispositivo; en iPhone, además, agregar la página a la pantalla de inicio.
 - **Opción B · Correo**: el mismo aviso por correo a las 7 a. m.
 - **Opción C · Solo en la app** (REQ-I1), sin avisos externos.
 
@@ -54,4 +56,4 @@ El dueño compra con tarjeta de crédito a varias cuotas y quiere ver cuánto le
 - **RNF-9** Hora de Colombia (America/Bogota) para fechas de corte, pago y avisos.
 
 ## 4. Fuera de alcance
-Leer extractos del banco, avances en efectivo, cuota de manejo automática, compras en dólares.
+Leer extractos del banco, cuota de manejo automática, compras en dólares.

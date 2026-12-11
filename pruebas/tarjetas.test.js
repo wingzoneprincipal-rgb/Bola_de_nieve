@@ -9,7 +9,7 @@ assert.ok(ini > 0 && fin > ini, "no se encontró el bloque del motor");
 const TC = new Function(html.slice(ini, fin) + "\nreturn TC;")();
 const cerca = (a, b, tol = 1) => assert.ok(Math.abs(a - b) <= tol, `${a} ≠ ${b}`);
 
-const tarjeta = (compras, extra = {}) => ({ id: "t1", nombre: "Prueba", tasa: 30, tipoTasa: "ea", comision: 4000, comisionModo: "compra", diaCorte: 10, diaPago: 25, cupo: 1000000, compras, ...extra });
+const tarjeta = (compras, extra = {}) => ({ id: "t1", nombre: "Prueba", tasa: 30, tipoTasa: "ea", comision: 4000, diaCorte: 10, diaPago: 25, cupo: 1000000, compras, ...extra });
 
 test("E.A. a mensual y M.V. tal cual", () => {
   cerca(TC.tasaMensual(28.32, "ea") * 100, 2.1, 0.01);
@@ -23,16 +23,22 @@ test("compra a 1 cuota: sin interés ni comisión", () => {
   assert.deepEqual([q.capital, q.interes, q.comision, q.total], [200000, 0, 0, 200000]);
 });
 
-test("compra a 3 cuotas: capital fijo + interés sobre saldo + comisión una vez", () => {
+test("compra a 3 cuotas: capital fijo + interés sobre saldo, sin comisión", () => {
   const t = tarjeta([{ id: "a", valor: 90000, cuotas: 3, cuotasPagadas: 0 }]);
   const im = TC.tasaMensual(30, "ea");
   const q1 = TC.cuotaCompra(t.compras[0], t);
-  cerca(q1.capital, 30000); cerca(q1.interes, 90000 * im); assert.equal(q1.comision, 4000);
+  cerca(q1.capital, 30000); cerca(q1.interes, 90000 * im); assert.equal(q1.comision, 0);
   const q2 = TC.cuotaCompra({ ...t.compras[0], cuotasPagadas: 1 }, t);
-  cerca(q2.interes, 60000 * im); assert.equal(q2.comision, 0);
-  const q3 = TC.cuotaCompra({ ...t.compras[0], cuotasPagadas: 1 }, { ...t, comisionModo: "cuota" });
-  assert.equal(q3.comision, 4000);
+  cerca(q2.interes, 60000 * im);
   assert.equal(TC.vigente({ ...t.compras[0], cuotasPagadas: 3 }), false);
+});
+
+test("avance: interés aunque sea a 1 cuota y comisión una sola vez", () => {
+  const t = tarjeta([{ id: "a", tipo: "avance", valor: 100000, cuotas: 1, cuotasPagadas: 0, sinInteres: true }]);
+  const q = TC.cuotaCompra(t.compras[0], t);
+  cerca(q.interes, 100000 * TC.tasaMensual(30, "ea")); assert.equal(q.comision, 4000);
+  const av2 = { id: "b", tipo: "avance", valor: 60000, cuotas: 2, cuotasPagadas: 1 };
+  assert.equal(TC.cuotaCompra(av2, t).comision, 0);
 });
 
 test("sin intereses por promoción", () => {
@@ -74,6 +80,19 @@ test("pago: cubre las cuotas y el extra va a capital de la que cobra interés", 
   cerca(TC.saldoCompra(t2.compras[0]), 40000); assert.equal(TC.vigente(t2.compras[1]), false);
   // borrar el pago lo revierte
   assert.deepEqual(TC.aplicarDetalle(t2, detalle, -1).compras.map(c => [c.cuotasPagadas, Math.round(c.abonoCapital || 0)]), [[0, 0], [0, 0]]);
+});
+
+test("pagosDe: arma la lista desde los datos y quita lo ya pagado", () => {
+  const hoy = new Date(2027, 2, 24);
+  const datos = {
+    deudas: [{ id: "d1", nombre: "D", saldo: 100, cuota: 50, frecuencia: "mensual", dias: [25] }, { id: "d2", nombre: "Sin cuota", saldo: 100, cuota: 0, frecuencia: "ninguna", dias: [] }],
+    tarjetas: [{ id: "t1", nombre: "T", diaCorte: 10, diaPago: 24, compras: [{ id: "a", valor: 1000, cuotas: 1 }] }],
+    ahorros: [{ id: "a1", nombre: "Lleno", cuota: 10, frecuencia: "mensual", dias: [24], meta: 100, acumulado: 100 }],
+    movs: [],
+  };
+  assert.deepEqual(TC.pagosDe(datos, hoy, 1).map(x => [x.nombre, x.enDias, x.monto]), [["T", 0, 1000], ["D", 1, 50]]);
+  datos.movs.push({ tipo: "tarjeta", refId: "t1", fecha: "2027-03-20" });
+  assert.deepEqual(TC.pagosDe(datos, hoy, 1).map(x => x.nombre), ["D"]);
 });
 
 test("pagos de los próximos 7 días, sin los ya pagados", () => {

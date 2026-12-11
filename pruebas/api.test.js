@@ -106,3 +106,16 @@ test("rechaza colección desconocida, JSON inválido y documentos muy grandes", 
   assert.equal((await pedir({ metodo: "PUT", ruta: ["doc", "deudas", "a"], cuerpo: JSON.stringify({ x: "a".repeat(70000) }), token, env })).status, 413);
   assert.equal(env.DB.filas.size, 0);
 });
+
+test("avisos: registrar un celular valida el servicio y las llaves", async () => {
+  const filas = [];
+  const DB = { prepare: () => ({ bind: (...a) => ({ run: async () => { filas.push(a); } }) }) };
+  const env = { ...ENV_BASE, DB, VAPID_PUBLICA: "pub" };
+  const token = await jwt();
+  const malo = await pedir({ metodo: "PUT", ruta: ["push"], token, env, cuerpo: JSON.stringify({ endpoint: "https://evil.com/x", keys: { p256dh: "a".repeat(87), auth: "b".repeat(22) } }) });
+  assert.equal(malo.status, 400);
+  const bueno = await pedir({ metodo: "PUT", ruta: ["push"], token, env, cuerpo: JSON.stringify({ endpoint: "https://fcm.googleapis.com/fcm/send/z", keys: { p256dh: "a".repeat(87), auth: "b".repeat(22) } }) });
+  assert.equal(bueno.status, 200); assert.equal(filas[0][0], "https://fcm.googleapis.com/fcm/send/z");
+  assert.deepEqual((await pedir({ ruta: ["push", "clave"], token, env })).body, { clave: "pub" });
+  assert.equal((await pedir({ metodo: "PUT", ruta: ["push"], env, cuerpo: "{}" })).status, 403);
+});

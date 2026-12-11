@@ -4,8 +4,8 @@
 Nueva colección `tarjetas` (una por tarjeta) con sus compras adentro, para que la sincronización (spec 001 §6) no cambie:
 ```
 tarjetas/{id}
-  nombre, diaCorte, diaPago, tasa, tipoTasa ("mv" | "ea"), cupo, comision, comisionModo ("compra" | "cuota")
-  compras: [{ id, descripcion, valor, fecha, cuotas, sinInteres, cuotasPagadas, abonoCapital }]
+  nombre, diaCorte, diaPago, tasa, tipoTasa ("mv" | "ea"), cupo, comision (por avance)
+  compras: [{ id, tipo ("compra" | "avance"), descripcion, valor, fecha, cuotas, sinInteres, cuotasPagadas, abonoCapital }]
 ```
 Los pagos de tarjeta son `movimientos` con `tipo: "tarjeta"`, `refId` = id de la tarjeta y `detalle: [{c: compraId, n: cuotas, k: abono a capital}]`; borrar el movimiento resta ese detalle (P5).
 El cálculo vive en el bloque `// <tarjetas-motor>` de `index.html` (objeto `TC`), que `pruebas/tarjetas.test.js` extrae y prueba. La API acepta la colección `tarjetas`.
@@ -22,7 +22,11 @@ El cálculo vive en el bloque `// <tarjetas-motor>` de `index.html` (objeto `TC`
 - Las tarjetas se crean, editan y pagan en la misma sección de **Deudas** (no en Ajustes): cada tarjeta tiene "Agregar compra", "Registrar pago" (con el total del mes ya escrito) y "Editar tarjeta".
 - **Inicio**: tarjeta "Pagos de los próximos 7 días" arriba del paso actual.
 
-## 4. Avisos fuera de la app (según la opción elegida)
-- **A · Notificaciones:** la página registra un *service worker* y una suscripción Web Push (llaves VAPID; la privada como secreto de Cloudflare). Un Worker aparte con *Cron Trigger* diario (12:00 UTC = 7 a. m. Bogotá) lee D1, calcula los pagos del día y envía el aviso. Tabla nueva `suscripciones`.
-- **B · Correo:** el mismo Worker con *Cron Trigger* envía el correo con Email Routing de Cloudflare (dirección de destino verificada). Requiere un dominio en Cloudflare: proponemos usar `aurabot.app` solo para enviar, sin tocar su correo de entrada; se confirma antes con el dueño.
-- **C:** nada más que REQ-I1.
+## 4. Avisos al celular (opción A, implementada)
+- **Página:** Ajustes → "Avisos en este celular". Registra `sw.js` (solo muestra notificaciones, no guarda datos), pide permiso y crea la suscripción Web Push con la llave pública VAPID (`GET /api/push/clave`). La suscripción se guarda con `PUT /api/push`; `DELETE /api/push` la quita; `POST /api/push/probar` manda un aviso de prueba. Solo se aceptan servicios conocidos (Google/Android, Mozilla, Apple, Microsoft).
+- **iPhone:** solo funciona con la app agregada a la pantalla de inicio desde Safari (iOS 16.4+). Por eso la página sirve `manifest.webmanifest` e íconos; esos tres archivos están en una aplicación de Access aparte con política *bypass* (no tienen datos), porque el celular los pide sin sesión.
+- **Servidor de avisos:** Worker `bola-de-nieve-avisos` (`avisos/worker.js`) con *Cron Trigger* `0 12 * * *` (7 a. m. Bogotá). Lee D1, calcula con el mismo motor de la página (`TC.pagosDe`, copiado a `avisos/motor.js` por `herramientas/construir-avisos.mjs`) los pagos de hoy y mañana, y avisa "Hoy tienes N pagos…" sin montos ni nombres (RNF-8). Borra los celulares que el servicio reporta como inexistentes (404/410).
+- **Cifrado:** `functions/lib/push.js` (RFC 8291 aes128gcm + VAPID RFC 8292) solo con WebCrypto; verificado contra la librería `http_ece` de Mozilla.
+- **Llaves:** pública en `avisos/vapid-publica.txt` (no es secreta); privada solo como secreto `VAPID_PRIVADA` en Cloudflare (Pages y Worker), nunca en el repositorio.
+- **Tabla D1:** `suscripciones(endpoint, p256dh, auth, dispositivo, creado)` (`migraciones/0002_suscripciones.sql`).
+- **Publicar:** página con `herramientas/desplegar.sh`; servidor de avisos con `herramientas/desplegar-avisos.sh` (conserva el secreto).

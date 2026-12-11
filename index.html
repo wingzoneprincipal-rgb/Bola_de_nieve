@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#14212b">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icono-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
 </head>
 <body>
@@ -177,7 +180,9 @@ const TC = (() => {
   const deISO = s => { const [y,m,d]=String(s).split("-").map(Number); return new Date(y, m-1, d); };
   // Tasa: E.A. → mensual (1+EA)^(1/12)−1; M.V. tal cual. Entra y sale como fracción de % (28.32 → 0.0210…)
   const tasaMensual = (tasa, tipo) => { const t=(+tasa||0)/100; if(t<=0) return 0; return tipo==="mv" ? t : Math.pow(1+t, 1/12) - 1; };
-  const sinInteres = c => (+c.cuotas||1) <= 1 || !!c.sinInteres;
+  const esAvance = c => c.tipo==="avance";
+  // Compras a 1 cuota o en promoción: sin interés. Los avances siempre cobran interés.
+  const sinInteres = c => !esAvance(c) && ((+c.cuotas||1) <= 1 || !!c.sinInteres);
   const capitalCuota = c => (+c.valor||0) / Math.max(1, +c.cuotas||1);
   const saldoCompra = c => Math.max(0, (+c.valor||0) - capitalCuota(c)*(+c.cuotasPagadas||0) - (+c.abonoCapital||0));
   const vigente = c => saldoCompra(c) > 0.5 && (+c.cuotasPagadas||0) < (+c.cuotas||1);
@@ -185,7 +190,7 @@ const TC = (() => {
   function cuotaCompra(c, t){
     if(!vigente(c)) return {capital:0, interes:0, comision:0, total:0, saldo:0};
     const s = saldoCompra(c), capital = Math.min(s, capitalCuota(c)), interes = s*tasaCompra(c,t);
-    const cobra = !sinInteres(c) && +t.comision>0 && (t.comisionModo==="cuota" || (+c.cuotasPagadas||0)===0);
+    const cobra = esAvance(c) && +t.comision>0 && (+c.cuotasPagadas||0)===0; // comisión: una vez por avance, con la primera cuota
     const comision = cobra ? +t.comision : 0;
     return {capital, interes, comision, total:capital+interes+comision, saldo:s};
   }
@@ -246,7 +251,18 @@ const TC = (() => {
     }));
     return out.sort((a,b)=>a.fecha-b.fecha || b.monto-a.monto);
   }
-  return {tasaMensual, sinInteres, saldoCompra, vigente, cuotaCompra, primerPago, proxima, resumen, comoDeuda, repartirPago, aplicarDetalle, pagosProximos, iso, deISO, inicioDia};
+  // Arma la lista de pagos desde los datos guardados (la usan la página y el servidor de avisos)
+  function pagosDe({deudas=[], tarjetas=[], ahorros=[], movs=[]}, hoy=new Date(), dias=7){
+    const items = [];
+    deudas.forEach(d=>{ if(+d.saldo>0 && +d.cuota>0 && d.frecuencia!=="ninguna") items.push({tipo:"abono", refId:d.id, nombre:d.nombre, clase:"Deuda", monto:Math.min(+d.cuota,+d.saldo), dias:d.dias, ventana:d.frecuencia==="quincenal"?10:20}); });
+    tarjetas.forEach(t=>{ const r=resumen(t,hoy); if(r.aPagar>0.5 && +t.diaPago) items.push({tipo:"tarjeta", refId:t.id, nombre:t.nombre, clase:"Tarjeta", monto:r.aPagar, dias:[+t.diaPago], ventana:20}); });
+    ahorros.forEach(a=>{ const activo = !(+a.meta>0 && (+a.acumulado||0) >= +a.meta);
+      if(activo && +a.cuota>0 && a.frecuencia!=="ninguna") items.push({tipo:"ahorro", refId:a.id, nombre:a.nombre, clase:"Ahorro", monto:+a.cuota, dias:a.dias, ventana:a.frecuencia==="quincenal"?10:20}); });
+    const pagado = (it,f) => { const hasta=iso(f), desde=iso(new Date(f.getTime()-it.ventana*DIA));
+      return movs.some(m=>m.tipo===it.tipo && m.refId===it.refId && (m.fecha||"")>=desde && (m.fecha||"")<=hasta); };
+    return pagosProximos(items, pagado, hoy, dias);
+  }
+  return {pagosDe, esAvance, tasaMensual, sinInteres, saldoCompra, vigente, cuotaCompra, primerPago, proxima, resumen, comoDeuda, repartirPago, aplicarDetalle, pagosProximos, iso, deISO, inicioDia};
 })();
 // </tarjetas-motor>
 
@@ -645,15 +661,7 @@ function bindDeudas(){ bindGo(); bindTarjetas();
   document.querySelectorAll("[data-vertc]").forEach(b=>b.onclick=()=>document.getElementById("tc-"+b.dataset.vertc)?.scrollIntoView({block:"start",behavior:"smooth"})); document.querySelectorAll("[data-abonar]").forEach(b=>b.onclick=()=>{ S.tab="registrar"; S.regTipo="abono"; S.regRef=b.dataset.abonar; markTab(); render(); scrollTo(0,0); }); }
 
 // ---------- Pagos de los próximos 7 días (spec 002, REQ-I1) ----------
-function pagosProximos(){
-  const items = [];
-  S.deudas.forEach(d=>{ if(+d.saldo>0 && +d.cuota>0 && d.frecuencia!=="ninguna") items.push({tipo:"abono", refId:d.id, nombre:d.nombre, clase:"Deuda", monto:Math.min(+d.cuota,+d.saldo), dias:d.dias, ventana:d.frecuencia==="quincenal"?10:20}); });
-  S.tarjetas.forEach(t=>{ const r=TC.resumen(t); if(r.aPagar>0.5 && +t.diaPago) items.push({tipo:"tarjeta", refId:t.id, nombre:t.nombre, clase:"Tarjeta", monto:r.aPagar, dias:[+t.diaPago], ventana:20}); });
-  S.ahorros.forEach(a=>{ if(ahorroActivo(a) && +a.cuota>0 && a.frecuencia!=="ninguna") items.push({tipo:"ahorro", refId:a.id, nombre:a.nombre, clase:"Ahorro", monto:+a.cuota, dias:a.dias, ventana:a.frecuencia==="quincenal"?10:20}); });
-  const pagado = (it,f) => { const hasta=TC.iso(f), desde=TC.iso(new Date(f.getTime()-it.ventana*86400000));
-    return S.movs.some(m=>m.tipo===it.tipo && m.refId===it.refId && (m.fecha||"")>=desde && (m.fecha||"")<=hasta); };
-  return TC.pagosProximos(items, pagado);
-}
+const pagosProximos = () => TC.pagosDe({deudas:S.deudas, tarjetas:S.tarjetas, ahorros:S.ahorros, movs:S.movs});
 function vistaPagosProximos(){
   const lista = pagosProximos();
   const sinFecha = S.tarjetas.filter(t=>TC.resumen(t).saldo>0.5 && !(+t.diaPago && +t.diaCorte));
@@ -686,19 +694,18 @@ function interesRestante(c, t){ // intereses que faltan por pagar si se paga sol
   return total;
 }
 function formTarjeta(t){
-  t = t || {tipoTasa:"ea", comisionModo:"compra"};
+  t = t || {tipoTasa:"ea"};
   return `<form class="stack erow" data-tcform="tarjeta" data-tid="${t.id||""}" novalidate>
     <label class="f full">Nombre<input data-k="nombre" value="${esc(t.nombre||"")}" placeholder="Ej: Tarjeta de crédito Nu" required></label>
     <div class="grid2">
       <label class="f">Cupo total<input data-k="cupo" inputmode="numeric" value="${t.cupo||""}"></label>
-      <label class="f">Comisión por compra a cuotas<input data-k="comision" inputmode="numeric" value="${t.comision||""}" placeholder="0"></label>
+      <label class="f">Comisión por avance<input data-k="comision" inputmode="numeric" value="${t.comision||""}" placeholder="0"></label>
       <label class="f">Día de corte<input data-k="diaCorte" inputmode="numeric" value="${t.diaCorte||""}" placeholder="1 a 31"></label>
       <label class="f">Día de pago<input data-k="diaPago" inputmode="numeric" value="${t.diaPago||""}" placeholder="1 a 31"></label>
       <label class="f">Tasa de interés %<input data-k="tasa" inputmode="decimal" value="${t.tasa?pct(t.tasa):""}" placeholder="Ej: 28,32"></label>
       <label class="f">La tasa es<select data-k="tipoTasa"><option value="ea" ${t.tipoTasa!=="mv"?"selected":""}>Efectiva anual (E.A.)</option><option value="mv" ${t.tipoTasa==="mv"?"selected":""}>Mensual (M.V.)</option></select></label>
-      <label class="f full">La comisión se cobra<select data-k="comisionModo"><option value="compra" ${t.comisionModo!=="cuota"?"selected":""}>Una vez por compra (con la primera cuota)</option><option value="cuota" ${t.comisionModo==="cuota"?"selected":""}>En cada cuota</option></select></label>
     </div>
-    <p class="small muted">Las compras a 1 cuota no cobran interés ni comisión.</p>
+    <p class="small muted">Las compras a 1 cuota no cobran interés. Los avances cobran interés desde la primera cuota y la comisión una vez.</p>
     <p class="small tcerr" style="color:var(--bad)" hidden></p>
     <div class="grid2"><button class="primary" type="submit">Guardar tarjeta</button><button type="button" data-tca="cancelar">Cancelar</button></div>
     ${t.id?`<button type="button" class="ghost danger" data-tca="quitartc" data-tid="${t.id}">Quitar tarjeta</button>`:""}
@@ -707,14 +714,17 @@ function formTarjeta(t){
 function formCompra(t, c){
   c = c || {cuotas:1, cuotasPagadas:0, fecha:hoyISO()};
   return `<form class="stack erow" data-tcform="compra" data-tid="${t.id}" data-cid="${c.id||""}" novalidate>
-    <label class="f full">¿Qué compraste?<input data-k="descripcion" value="${esc(c.descripcion||"")}" placeholder="Ej: Mercado"></label>
+    <div class="grid2">
+      <label class="f">Tipo<select data-k="tipo"><option value="compra" ${c.tipo!=="avance"?"selected":""}>Compra</option><option value="avance" ${c.tipo==="avance"?"selected":""}>Avance (efectivo)</option></select></label>
+      <label class="f">Descripción<input data-k="descripcion" value="${esc(c.descripcion||"")}" placeholder="Ej: Mercado"></label>
+    </div>
     <div class="grid2">
       <label class="f">Valor de la compra<input data-k="valor" inputmode="numeric" value="${c.valor?Math.round(c.valor):""}"></label>
       <label class="f">Número de cuotas<input data-k="cuotas" inputmode="numeric" value="${c.cuotas||1}"></label>
       <label class="f">Fecha de compra<input data-k="fecha" type="date" value="${esc(c.fecha||"")}"></label>
       <label class="f">Cuotas ya pagadas<input data-k="cuotasPagadas" inputmode="numeric" value="${c.cuotasPagadas||0}"></label>
     </div>
-    <label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-k="sinInteres" ${c.sinInteres?"checked":""}> Sin intereses (promoción del banco)</label>
+    <label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-k="sinInteres" ${c.sinInteres?"checked":""}> Compra sin intereses (promoción del banco; no aplica a avances)</label>
     <p class="small tcerr" style="color:var(--bad)" hidden></p>
     <div class="grid2"><button class="primary" type="submit">Guardar compra</button><button type="button" data-tca="cancelar">Cancelar</button></div>
   </form>`;
@@ -743,7 +753,7 @@ function vistaTarjetas(){
       const partes = [`${$(q.capital)} capital`]; if(q.interes>0.5) partes.push(`${$(q.interes)} interés`); if(q.comision>0) partes.push(`${$(q.comision)} comisión`);
       const ir = interesRestante(c,t);
       return `<div class="item" style="align-items:flex-start"><div class="grow stack" style="gap:4px">
-        <div class="row"><p class="name">${esc(c.descripcion||"Compra")}</p><span class="amt">${$(q.total)}</span></div>
+        <div class="row"><p class="name">${esc(c.descripcion||"Compra")}${TC.esAvance(c)?` <span class="pill warn">Avance</span>`:""}</p><span class="amt">${$(q.total)}</span></div>
         <p class="small muted">Cuota ${n} de ${cuotas} · ${partes.join(" + ")}</p>
         <p class="small muted">Debes ${$(q.saldo)} de ${$(c.valor)}${TC.sinInteres(c)?" · sin interés":ir>0.5?` · te faltan ${$(ir)} en intereses y comisiones`:""}</p>
         <div class="chips"><button class="small" data-tca="editarcompra" data-tid="${t.id}" data-cid="${c.id}">Editar</button><button class="small ghost danger" data-tca="quitarcompra" data-tid="${t.id}" data-cid="${c.id}">Quitar</button></div>
@@ -760,7 +770,7 @@ function vistaTarjetas(){
         <div><p class="label">Cupo disponible</p><p class="amt">${r.disponible==null?"—":$(r.disponible)}</p></div>
       </div>
       ${+t.cupo>0?`<div class="bar ${usado>80?"":"good"}"><i style="width:${usado}%"></i></div>`:""}
-      <p class="small muted">Interés ${pct(t.tasa)}% ${t.tipoTasa==="mv"?"mensual":"E.A."}${t.tipoTasa!=="mv"&&im>0?` (≈ ${pct(im*100)}% mensual)`:""}${+t.comision>0?` · comisión ${$(t.comision)} ${t.comisionModo==="cuota"?"por cuota":"por compra a cuotas"}`:""}${r.interes+r.comision>0.5?` · este mes: ${$(r.interes+r.comision)} en intereses y comisiones`:""}</p>
+      <p class="small muted">Interés ${pct(t.tasa)}% ${t.tipoTasa==="mv"?"mensual":"E.A."}${t.tipoTasa!=="mv"&&im>0?` (≈ ${pct(im*100)}% mensual)`:""}${+t.comision>0?` · comisión de ${$(t.comision)} por avance`:""}${r.interes+r.comision>0.5?` · este mes: ${$(r.interes+r.comision)} en intereses y comisiones`:""}</p>
       ${pago}
       <div class="list">${compras || `<div class="empty small">Sin compras pendientes.</div>`}</div>
       ${nueva}
@@ -808,7 +818,7 @@ function bindTarjetas(){
           const prev = T(tid) || {compras:[]}; const id = tid || uid();
           btn.disabled=true;
           await guardarT({...prev, id, nombre, cupo:num(v("cupo").value), comision:num(v("comision").value), diaCorte:dia("diaCorte"), diaPago:dia("diaPago"),
-            tasa:leerTasa(v("tasa").value), tipoTasa:v("tipoTasa").value, comisionModo:v("comisionModo").value});
+            tasa:leerTasa(v("tasa").value), tipoTasa:v("tipoTasa").value});
           S.tcForm=null; toast("Tarjeta guardada");
         }
         if(tipo==="compra"){
@@ -818,7 +828,7 @@ function bindTarjetas(){
           if(!(cuotas>=1&&cuotas<=48)) return err("El número de cuotas va de 1 a 48.");
           if(!(pagadas>=0&&pagadas<cuotas)) return err("Las cuotas ya pagadas deben ser menos que el total de cuotas.");
           const prev = (t.compras||[]).find(c=>c.id===cid) || {abonoCapital:0};
-          const compra = {...prev, id:cid||uid(), descripcion:v("descripcion").value.trim()||"Compra", valor, cuotas, cuotasPagadas:pagadas, fecha:v("fecha").value||"", sinInteres:v("sinInteres").checked};
+          const compra = {...prev, id:cid||uid(), tipo:v("tipo").value==="avance"?"avance":"compra", descripcion:v("descripcion").value.trim()||(v("tipo").value==="avance"?"Avance":"Compra"), valor, cuotas, cuotasPagadas:pagadas, fecha:v("fecha").value||"", sinInteres:v("tipo").value!=="avance" && v("sinInteres").checked};
           btn.disabled=true;
           await guardarT({...t, compras:(t.compras||[]).filter(c=>c.id!==compra.id).concat(compra)});
           S.tcForm=null; toast("Compra guardada");
@@ -1010,6 +1020,7 @@ function vistaAjustes(){
   </section>
   <div style="position:sticky;bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:2"><button class="primary" type="submit" style="width:100%;box-shadow:0 6px 18px rgb(0 0 0 / .18)">Guardar cambios</button></div>
   </form>
+  ${vistaAvisos()}
   <section class="card"><h2>Copia de seguridad</h2>
     <p class="small muted">${S.modo==="local"?"En este navegador tus datos se guardan solo aquí. Descarga una copia de vez en cuando y cárgala en otro navegador o celular para seguir donde ibas.":"Descarga tus datos en un archivo para cargarlos en otro navegador."}</p>
     <div class="grid2">
@@ -1018,6 +1029,55 @@ function vistaAjustes(){
     </div>
     <p class="small" id="bkMsg" hidden></p>
   </section>`;
+}
+// ---------- Avisos al celular (spec 002, REQ-I2 opción A) ----------
+const deB64u = s => { s=String(s).replace(/-/g,"+").replace(/_/g,"/"); while(s.length%4) s+="="; return Uint8Array.from(atob(s), c=>c.charCodeAt(0)); };
+const esIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const instalada = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone===true;
+const soportaAvisos = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+function vistaAvisos(){
+  if(S.modo!=="cf") return "";
+  let cuerpo;
+  if(esIOS() && !instalada()) cuerpo = `<p class="small">En iPhone primero instala la app: abre esta página en <b>Safari</b>, toca <b>Compartir</b> (el cuadro con la flecha) → <b>Agregar a inicio</b>. Ábrela desde el ícono nuevo y vuelve a esta sección.</p>`;
+  else if(!soportaAvisos()) cuerpo = `<p class="small muted">Este navegador no permite avisos. Usa Chrome en Android, o Safari en iPhone con la app agregada a inicio.</p>`;
+  else if(Notification.permission==="denied") cuerpo = `<p class="small">Bloqueaste las notificaciones de esta página. Permítelas en la configuración del navegador (candado junto a la dirección → Notificaciones → Permitir) y vuelve aquí.</p>`;
+  else cuerpo = `<p class="small" id="avEstado">Revisando…</p>
+    <div class="grid2"><button type="button" id="avActivar" class="primary" hidden>Activar avisos</button><button type="button" id="avProbar" hidden>Enviar aviso de prueba</button></div>
+    <button type="button" id="avQuitar" class="ghost danger" hidden>Desactivar en este celular</button>`;
+  return `<section class="card" id="avisosCel"><h2>Avisos en este celular</h2>
+    <p class="small muted">Cada día a las 7 a. m. te llega una notificación si tienes pagos hoy o mañana. No muestra montos ni nombres. Actívalos en cada celular donde los quieras.</p>${cuerpo}</section>`;
+}
+async function bindAvisos(){
+  const est = document.getElementById("avEstado"); if(!est) return;
+  const act = document.getElementById("avActivar"), probar = document.getElementById("avProbar"), quitar = document.getElementById("avQuitar");
+  const api = (ruta, metodo, cuerpo) => fetch(ruta, {method:metodo, credentials:"same-origin", headers:cuerpo?{"content-type":"application/json"}:{}, body:cuerpo?JSON.stringify(cuerpo):undefined});
+  const pinta = on => { est.textContent = on ? "✓ Activos en este celular." : "Desactivados en este celular."; act.hidden=on; probar.hidden=!on; quitar.hidden=!on; };
+  let reg;
+  try{ reg = await navigator.serviceWorker.register("sw.js"); pinta(!!(await reg.pushManager.getSubscription())); }
+  catch(e){ console.warn(e); est.textContent = "No se pudo preparar los avisos. Recarga la página e inténtalo otra vez."; return; }
+  act.onclick = async () => {
+    act.disabled = true;
+    try{
+      if(await Notification.requestPermission() !== "granted"){ est.textContent = "No diste permiso para las notificaciones."; return; }
+      const {clave} = await (await api("api/push/clave","GET")).json(); if(!clave) throw new Error("sin clave");
+      const sus = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:deB64u(clave)});
+      const r = await api("api/push","PUT",{...sus.toJSON(), dispositivo:/Android/.test(navigator.userAgent)?"Android":esIOS()?"iPhone":"Computador"});
+      if(!r.ok) throw new Error("servidor "+r.status);
+      pinta(true); toast("Avisos activados");
+    }catch(e){ console.warn(e); est.textContent = "No se pudieron activar. Revisa tu conexión e inténtalo otra vez."; }
+    finally{ act.disabled = false; }
+  };
+  probar.onclick = async () => {
+    probar.disabled = true;
+    try{ const j = await (await api("api/push/probar","POST")).json(); toast(j.enviados ? `Aviso enviado a ${j.enviados} ${j.enviados===1?"celular":"celulares"}` : "No se pudo enviar el aviso"); }
+    catch{ toast("No se pudo enviar el aviso"); }
+    finally{ probar.disabled = false; }
+  };
+  quitar.onclick = async () => {
+    const s = await reg.pushManager.getSubscription();
+    if(s){ await api("api/push","DELETE",{endpoint:s.endpoint}).catch(()=>{}); await s.unsubscribe(); }
+    pinta(false); toast("Avisos desactivados");
+  };
 }
 function datosCopia(){ return {app:"bola-de-nieve", version:1, exportado:hoyISO(), perfil:S.perfil, deudas:S.deudas, ahorros:S.ahorros, tarjetas:S.tarjetas, movs:S.movs}; }
 function bindCopia(){
@@ -1070,7 +1130,7 @@ function leerFilas(tipo){
 }
 function bindAjustes(){
   const p = S.perfil;
-  bindCopia();
+  bindCopia(); bindAvisos();
   document.querySelectorAll("[data-est]").forEach(b=>b.onclick=async()=>{ await Store.set("ajustes","perfil",{...p, estrategia:b.dataset.est}); toast("Estrategia cambiada"); });
   document.querySelectorAll("[data-quitar]").forEach(b=>b.onclick=()=>{
     if(b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Toca otra vez para quitar"; return; }

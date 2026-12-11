@@ -6,7 +6,9 @@
 //   EQUIPO        https://<equipo>.cloudflareaccess.com
 //   AUD           "Application Audience (AUD) Tag" de la aplicación de Access
 //   CORREO_DUENO  correo permitido
+//   VAPID_PUBLICA / VAPID_PRIVADA  llaves de los avisos al celular (spec 002)
 // Enlace a la base: DB (D1)
+import { ENDPOINT_OK, enviarATodos } from "../lib/push.js";
 
 const COLECCIONES = new Set(["ajustes", "deudas", "ahorros", "tarjetas", "movimientos"]);
 const MAX_BYTES = 64 * 1024;
@@ -51,6 +53,31 @@ export async function onRequest(ctx) {
       if (metodo === "DELETE") {
         await guardar(env, col, id, null, actualizado);
         return json({ ok: true, actualizado });
+      }
+    }
+    // Avisos al celular (spec 002, REQ-I2)
+    if (ruta[0] === "push") {
+      if (metodo === "GET" && ruta[1] === "clave") return json({ clave: env.VAPID_PUBLICA || null });
+      if (metodo === "POST" && ruta[1] === "probar") {
+        if (!env.VAPID_PRIVADA) return json({ error: "sin_llaves" }, 503);
+        return json(await enviarATodos(env, { titulo: "Mi Bola de Nieve", texto: "Prueba: así te llegarán los avisos de pago." }));
+      }
+      if (ruta.length === 1 && (metodo === "PUT" || metodo === "DELETE")) {
+        let s;
+        try { s = JSON.parse(await request.text()); } catch { return json({ error: "json_invalido" }, 400); }
+        const endpoint = String(s?.endpoint || "");
+        if (!ENDPOINT_OK.test(endpoint) || endpoint.length > 1000) return json({ error: "endpoint_invalido" }, 400);
+        if (metodo === "DELETE") {
+          await env.DB.prepare("DELETE FROM suscripciones WHERE endpoint = ?").bind(endpoint).run();
+          return json({ ok: true });
+        }
+        const { p256dh, auth } = s.keys || {};
+        if (!/^[A-Za-z0-9_-]{80,100}$/.test(p256dh || "") || !/^[A-Za-z0-9_-]{16,30}$/.test(auth || "")) return json({ error: "llaves_invalidas" }, 400);
+        await env.DB.prepare(
+          "INSERT INTO suscripciones (endpoint, p256dh, auth, dispositivo, creado) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, dispositivo = excluded.dispositivo"
+        ).bind(endpoint, p256dh, auth, String(s.dispositivo || "").slice(0, 60), Date.now()).run();
+        return json({ ok: true });
       }
     }
     return json({ error: "no_encontrado" }, 404);

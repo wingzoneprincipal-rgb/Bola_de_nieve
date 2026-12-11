@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test pruebas/*.test.js"
+    "test": "node herramientas/construir-avisos.mjs && node --test pruebas/*.test.js"
   }
 }
