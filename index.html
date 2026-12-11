@@ -808,20 +808,24 @@ function bindAjustes(){
         gastosVida: vivos("gv").filter(g=>g.nombre||g.monto),
         fondo: {...p.fondo, mini:num(document.getElementById("fMini").value), meses:num(document.getElementById("fMeses").value)||3, objetivo:num(document.getElementById("fObj").value), saldo:num(document.getElementById("fSaldo").value)},
         inversion: {...p.inversion, saldo:num(document.getElementById("iSaldo").value)} };
+      // Leer TODO el formulario antes de guardar: cada guardado redibuja la pantalla
+      // y las filas nuevas (deudas, ahorros) se perderían.
+      const deudasForm = vivos("deuda").filter(d=>d.nombre), deudasFuera = removidos("deuda");
+      const ahorrosForm = vivos("ahorro").filter(a=>a.nombre), ahorrosFuera = removidos("ahorro");
       await Store.set("ajustes","perfil",perfil);
-      for(const d of vivos("deuda").filter(d=>d.nombre)){
+      for(const d of deudasForm){
         const {id,...rest}=d; const prev=S.deudas.find(x=>x.id===id)||{};
         if(!rest.saldoInicial) rest.saldoInicial = prev.saldoInicial || rest.saldo;
         const next = sinId({...prev, ...rest});
         if(JSON.stringify(sinId(prev))!==JSON.stringify(next)) await Store.set("deudas", id, next);
       }
-      for(const id of removidos("deuda")) await Store.del("deudas", id);
-      for(const a of vivos("ahorro").filter(a=>a.nombre)){
+      for(const id of deudasFuera) await Store.del("deudas", id);
+      for(const a of ahorrosForm){
         const {id,...rest}=a; const prev=S.ahorros.find(x=>x.id===id)||{};
         const next = sinId({...prev, ...rest});
         if(JSON.stringify(sinId(prev))!==JSON.stringify(next)) await Store.set("ahorros", id, next);
       }
-      for(const id of removidos("ahorro")) await Store.del("ahorros", id);
+      for(const id of ahorrosFuera) await Store.del("ahorros", id);
       document.activeElement?.blur(); toast("Cambios guardados"); render();
     }catch(x){ console.warn(x); toast("No se pudo guardar. Inténtalo de nuevo."); btn.disabled=false; }
   });

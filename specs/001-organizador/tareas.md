@@ -30,3 +30,8 @@ Reglas (P1, P6):
   *Hecho cuando:* abrir la página en una ventana privada pide el código del correo. — Configurado el 2026-12-11; falta la prueba del dueño.
 - [ ] **T-15 Despliegue y migración** — primer despliegue hecho (2026-12-11, `herramientas/desplegar.sh`); falta que el dueño cargue su copia de seguridad (REQ-G4) y actualizar README y diseño.
   *Hecho cuando:* el dueño anota un gasto en el celular y lo ve en el computador sin hacer nada más.
+
+## Correcciones
+
+- [x] **C-01 Agregar deuda en Ajustes no se guardaba** (2026-12-11) — al guardar, el perfil redibujaba la pantalla antes de leer las filas nuevas de deudas y ahorros, que se perdían (en todos los modos). Ahora se lee todo el formulario antes de guardar. (REQ-A3, A4, G1)
+  *Prueba:* `pruebas/navegador/agregar-deuda.cjs` (local y nube).
