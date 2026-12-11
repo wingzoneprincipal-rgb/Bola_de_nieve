@@ -292,7 +292,8 @@ const TC = (() => {
     const uvr = uvrEn(h, fecha), i = tasaMesEA(h.tasaEA), cuota = +h.cuotaUVR||0, total = cuota + otrosHip(h);
     let saldo = +h.saldoUVR||0, mora = +h.cuotasEnMora||0, pendiente = +h.pagoPendiente||0, m = (+monto||0)/uvr, cubiertas = 0;
     const unaCuota = () => { saldo -= Math.max(0, Math.min(saldo, cuota - saldo*i)); cubiertas++; };
-    if(mora>0 && pendiente>0 && (+monto||0) >= pendiente - 1000){ for(let n=0;n<=mora;n++) unaCuota(); m -= pendiente/uvr; mora = 0; pendiente = 0; }
+    if(mora>0 && pendiente>0 && (+monto||0) >= pendiente - 1000){ // cubre lo pendiente: tantas cuotas como quepan en ese valor
+      const n = Math.max(1, Math.round((pendiente/uvr)/total)); for(let k=0;k<n;k++) unaCuota(); m -= pendiente/uvr; mora = 0; pendiente = 0; }
     else while(m >= total - 0.5 && saldo > 0.01){ unaCuota(); m -= total; if(mora>0) mora--; }
     let abono = 0; if(m > 0.5 && saldo > 0.01){ abono = Math.min(m, saldo); saldo -= abono; }
     return {...h, saldoUVR:saldo, cuotasEnMora:mora, pagoPendiente:pendiente, cuotaActual:(+h.cuotaActual||0)+cubiertas, abonoUVR:abono, cubiertas};

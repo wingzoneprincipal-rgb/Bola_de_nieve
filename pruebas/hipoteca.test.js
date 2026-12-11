@@ -52,3 +52,9 @@ test("como deuda: aparece en la lista de pagos el día de pago", () => {
   const l = TC.pagosDe({ deudas: [h] }, new Date(2027, 1, 3), 7);
   assert.deepEqual(l.map(x => [x.nombre ?? "", x.enDias]), [["", 2]]);
 });
+
+test("pendiente de una sola cuota: el pago cubre solo esa cuota", () => {
+  const h = H({ cuotasEnMora: 1, pagoPendiente: 1060 * 400 });
+  const n = TC.pagarHip(h, 1060 * 400, new Date(2027, 0, 20));
+  assert.equal(n.cubiertas, 1); assert.equal(n.cuotasEnMora, 0); assert.equal(n.pagoPendiente, 0); assert.equal(n.cuotaActual, 11);
+});

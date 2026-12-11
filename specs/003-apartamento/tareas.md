@@ -9,3 +9,4 @@
 
 ## Correcciones
 - [x] **C-04 Pago pendiente multiplicado por 100 al editar** (2026-12-11) — el formulario mostraba el valor con centavos y punto ("1234.56") y al guardar el punto se leía como separador de miles. Ahora se muestra en pesos redondos con formato ($ 1.235) y se rechaza un pago pendiente mayor que toda la deuda. (REQ-J1)
+- [x] **C-05 Pago pendiente de una sola cuota** (2026-12-11) — al pagar lo pendiente se suponía siempre "cuotas en mora + la del mes"; ahora se cuentan las cuotas que caben en el valor pendiente. (REQ-J7)
