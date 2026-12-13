@@ -17,3 +17,6 @@ Aprobada el 2026-12-11. Canal de avisos: opción A (notificación al celular).
 ## Pendiente del dueño
 - [ ] 🧑 **T-25 Completar su tarjeta** — escribir día de corte y día de pago, y confirmar cuántas cuotas ya pagó de la compra a 3 cuotas.
 - [ ] 🧑 **T-26 Activar los avisos en su celular** — guía `docs/03-activar-avisos.md`; tocar "Enviar aviso de prueba" y confirmar que llegó.
+
+## Correcciones
+- [x] **C-06 Formularios apretados en el celular** (2026-12-13) — los formularios de tarjeta, compra, pago y apartamento heredaban la cuadrícula de dos columnas de las filas de Ajustes y cada bloque quedaba en media pantalla. Ahora van uno debajo del otro, a todo el ancho, con título y casillas más grandes. (RNF-1, móvil primero)

@@ -105,6 +105,12 @@ button:disabled{opacity:.5;cursor:default}
 .erow{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
 .erow:first-of-type{border-top:0}
 .erow .full{grid-column:1/-1}
+/* Formularios de tarjetas y apartamento: un bloque debajo del otro, a todo el ancho */
+form.erow.stack{display:flex;flex-direction:column;gap:12px;margin-top:10px;padding:14px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg)}
+form.erow.stack h3{margin:0;font-size:1rem}
+form.erow.stack .grid2{align-items:end}
+form.erow.stack .check{display:flex;gap:10px;align-items:flex-start;color:var(--ink);font-size:.9rem}
+form.erow.stack .check input{width:20px;height:20px;flex:none;margin-top:2px}
 /* Tabs */
 nav.tabs{position:fixed;left:0;right:0;bottom:0;background:var(--surface);border-top:1px solid var(--line);
   padding:6px max(8px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px));
@@ -761,6 +767,7 @@ function formTarjeta(t){
 function formCompra(t, c){
   c = c || {cuotas:1, cuotasPagadas:0, fecha:hoyISO()};
   return `<form class="stack erow" data-tcform="compra" data-tid="${t.id}" data-cid="${c.id||""}" novalidate>
+    <h3>${c.id?"Editar compra":"Nueva compra"}</h3>
     <div class="grid2">
       <label class="f">Tipo<select data-k="tipo"><option value="compra" ${c.tipo!=="avance"?"selected":""}>Compra</option><option value="avance" ${c.tipo==="avance"?"selected":""}>Avance (efectivo)</option></select></label>
       <label class="f">Descripción<input data-k="descripcion" value="${esc(c.descripcion||"")}" placeholder="Ej: Mercado"></label>
@@ -771,13 +778,14 @@ function formCompra(t, c){
       <label class="f">Fecha de compra<input data-k="fecha" type="date" value="${esc(c.fecha||"")}"></label>
       <label class="f">Cuotas ya pagadas<input data-k="cuotasPagadas" inputmode="numeric" value="${c.cuotasPagadas||0}"></label>
     </div>
-    <label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-k="sinInteres" ${c.sinInteres?"checked":""}> Compra sin intereses (promoción del banco; no aplica a avances)</label>
+    <label class="check"><input type="checkbox" data-k="sinInteres" ${c.sinInteres?"checked":""}><span>Compra sin intereses <span class="small muted">(promoción del banco; no aplica a avances)</span></span></label>
     <p class="small tcerr" style="color:var(--bad)" hidden></p>
     <div class="grid2"><button class="primary" type="submit">Guardar compra</button><button type="button" data-tca="cancelar">Cancelar</button></div>
   </form>`;
 }
 function formPago(t, r){
   return `<form class="stack erow" data-tcform="pago" data-tid="${t.id}" novalidate>
+    <h3>Registrar pago</h3>
     <div class="grid2">
       <label class="f">Valor pagado<input data-k="monto" class="money" inputmode="numeric" value="${$(r.aPagar)}"></label>
       <label class="f">Fecha<input data-k="fecha" type="date" value="${hoyISO()}"></label>
@@ -961,6 +969,7 @@ function vistaHipotecas(){
     const avance = +h.plazoInicial>0 ? Math.min(100, 100*(+h.cuotaActual||0)/+h.plazoInicial) : 0;
     const mora = +h.cuotasEnMora>0;
     const pago = F.id===h.id && F.modo==="pago" ? `<form class="stack erow" data-hipform="pago" data-id="${h.id}" novalidate>
+      <h3>Registrar pago</h3>
       <div class="grid2"><label class="f">Valor pagado<input data-k="monto" class="money" inputmode="numeric" value="${$(mora&&+h.pagoPendiente?h.pagoPendiente:cuotaMes)}"></label>
       <label class="f">Fecha<input data-k="fecha" type="date" value="${hoyISO()}"></label></div>
       <p class="small muted">${mora?"Si pagas todo lo pendiente, el crédito queda al día. ":""}Lo que pagues de más se toma como abono a capital (reduce el plazo).</p>
